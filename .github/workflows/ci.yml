@@ -1,6 +1,6 @@
-# 项目持续集成工作流：仅执行语法检查，不运行测试或功能验证；Release 发布后成功会自动唤起打包工作流。
+# 项目持续集成工作流：仅执行语法检查，不运行测试或功能验证；Release 发布或 master CI 成功会自动唤起打包工作流。
 # Project continuous-integration workflow: run syntax checks only; no tests or functional validation.
-# A successful CI run for a published release automatically dispatches the packaging workflow.
+# A successful CI run for a published release or the master branch automatically dispatches packaging.
 name: CI
 
 on:
@@ -115,24 +115,55 @@ jobs:
     needs:
       - python-yaml-syntax
       - frontend-syntax
-    # 仅 Release 发布触发的 CI 在全部语法检查成功后唤起打包；push、PR 与手动 CI 不会发布产物。
-    # Only release-triggered CI dispatches packaging after all syntax checks pass;
-    # push, pull-request, and manual CI runs never publish artifacts.
-    if: github.event_name == 'release'
+    # Release 发布后唤起打包；默认分支 master 的每次 CI 成功也会更新对应版本 Release。
+    # Dispatch packaging after a release is published; every successful CI run on the default master
+    # branch also updates the Release for the version declared in main.py.
+    if: github.event_name == 'release' || (github.event_name == 'push' && github.ref_name == github.event.repository.default_branch)
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Release 事件使用 Release 标签；master CI 使用 main.py 中的当前版本作为滚动 Release 标签。
+      # Release events use the release tag; master CI uses the current version in main.py
+      # as the rolling Release tag.
+      - name: Resolve release tag and source SHA
+        shell: pwsh
+        run: |
+          $releaseTag = if ($env:GITHUB_EVENT_NAME -eq "release") {
+            "${{ github.event.release.tag_name }}"
+          }
+          else {
+            $mainText = [System.IO.File]::ReadAllText("main.py", [System.Text.Encoding]::UTF8)
+            $versionMatch = [regex]::Match($mainText, "v(\d+\.\d+\.\d+)")
+            if (-not $versionMatch.Success) {
+              throw "无法从 main.py 解析版本号 / Unable to parse the version from main.py"
+            }
+            "v$($versionMatch.Groups[1].Value)"
+          }
+          if ($releaseTag -notmatch "^v\d+\.\d+\.\d+$") {
+            throw "Release 标签必须为 vX.Y.Z / The release tag must use the vX.Y.Z format: $releaseTag"
+          }
+          "RELEASE_TAG=$releaseTag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "RELEASE_SHA=$env:GITHUB_SHA" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Release tag: $releaseTag; source SHA: $env:GITHUB_SHA"
+
       - name: Dispatch Windows release workflow
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
+          RELEASE_SHA: ${{ env.RELEASE_SHA }}
           RELEASE_REF: ${{ github.event.repository.default_branch }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:RELEASE_TAG)) {
-            throw "Release 事件缺少标签 / The release event did not provide a tag"
+            throw "CI 未解析出 Release 标签 / CI did not resolve a release tag"
+          }
+          if ([string]::IsNullOrWhiteSpace($env:RELEASE_SHA)) {
+            throw "CI 未解析出源码提交 / CI did not resolve a source SHA"
           }
           if ([string]::IsNullOrWhiteSpace($env:RELEASE_REF)) {
             $env:RELEASE_REF = "master"
           }
-          gh workflow run release-windows.yml --ref $env:RELEASE_REF --field "release_tag=$env:RELEASE_TAG"
+          gh workflow run release-windows.yml --ref $env:RELEASE_REF --field "release_tag=$env:RELEASE_TAG" --field "release_sha=$env:RELEASE_SHA"
           Write-Host "CI 成功，已唤起 Windows Release 打包 / CI succeeded; dispatched Windows Release packaging for $env:RELEASE_TAG"

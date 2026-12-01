@@ -305,7 +305,7 @@ Temporary validation scripts may be placed in the root-level `test/` directory w
 
 ### Release Packaging (maintainers)
 
-The official release chain is **publish a GitHub Release → CI runs all syntax checks → a successful CI run dispatches `.github/workflows/release-windows.yml`**. You can also dispatch the workflow manually with an existing `vX.Y.Z` tag. The workflow verifies that the tag matches the version in `main.py`, then builds the portable package on `windows-2022` and uploads all 7z volumes plus the SHA256 checksum file.
+The official packaging chain is **all master CI syntax checks pass → dispatch `.github/workflows/release-windows.yml` → build and update the Release matching the version in `main.py`**. Publishing a GitHub Release also runs the same CI first and dispatches the same packaging workflow after success. You can additionally dispatch it manually with a `vX.Y.Z` tag and an optional source SHA. The workflow verifies that the tag matches the version in `main.py`, then builds the portable package on `windows-2022` and uploads all 7z volumes plus the SHA256 checksum file; a newer build for the same version overwrites older assets.
 
 Debug the packaging flow locally without installing the environment, downloading models, or compressing:
 

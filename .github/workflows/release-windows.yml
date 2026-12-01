@@ -1,27 +1,31 @@
 # Windows Release 便携包工作流 / Windows Release portable package workflow
-# 由 CI 在 Release 语法检查成功后自动调用，也可通过 workflow_dispatch 手动触发。
+# 由 CI 在 Release 发布或 master 语法检查成功后自动调用，也可通过 workflow_dispatch 手动触发。
 # Build an extraction-ready 7z volume set containing the complete CUDA Python runtime,
-# Vue frontend, FFmpeg, and all model weights. CI dispatches it after release syntax checks succeed,
-# and maintainers can also run it manually through workflow_dispatch.
+# Vue frontend, FFmpeg, and all model weights. CI dispatches it after release publication or
+# successful master syntax checks, and maintainers can also run it manually through workflow_dispatch.
 name: Release Windows Portable
 
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "已存在的 Release 标签，例如 v4.0.0 / Existing release tag, for example v4.0.0"
+        description: "目标 Release 标签，例如 v4.0.0；不存在时会自动创建 / Target release tag, for example v4.0.0; created automatically when absent"
         required: true
+        type: string
+      release_sha:
+        description: "可选源码提交 SHA；留空时检出已有 release_tag / Optional source SHA; checks out an existing release_tag when empty"
+        required: false
         type: string
 
 # 上传 Release 资产需要 contents: write。 / Uploading Release assets requires contents: write.
 permissions:
   contents: write
 
-# 同一标签只允许一个打包任务，避免重复上传同一个资产。
-# Only one packaging job may run for a tag, preventing duplicate uploads of the same asset.
+# 同一标签只保留最新打包任务，避免连续 master 推送时排队构建过期产物。
+# Keep only the newest packaging run for a tag so consecutive master pushes do not queue stale builds.
 concurrency:
   group: release-windows-${{ inputs.release_tag }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build-windows-portable:
@@ -33,22 +37,30 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      - name: Checkout release tag
+      # CI 会传入精确 release_sha，确保打包的就是通过语法检查的提交；手动触发仍可直接检出已有标签。
+      # CI passes an exact release_sha so the packaged commit is the one that passed syntax checks;
+      # manual runs can still check out an existing tag directly.
+      - name: Checkout source commit or release tag
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.release_tag }}
+          ref: ${{ inputs.release_sha || inputs.release_tag }}
 
-      # 读取手动或 CI 自动分派时传入的 Release 标签，并校验 vX.Y.Z 格式。
-      # Read the release tag supplied by a manual or automated CI dispatch, then validate the vX.Y.Z format.
-      - name: Resolve and validate release tag
+      # 读取手动或 CI 自动分派时传入的 Release 标签，并记录实际打包提交。
+      # Read the release tag supplied by a manual or automated CI dispatch and record the packaged commit.
+      - name: Resolve and validate release target
         shell: pwsh
         run: |
           $releaseTag = "${{ inputs.release_tag }}"
           if ($releaseTag -notmatch "^v\d+\.\d+\.\d+$") {
             throw "Release 标签必须为 vX.Y.Z / The release tag must use the vX.Y.Z format: $releaseTag"
           }
+          $releaseSha = (git rev-parse HEAD).Trim()
+          if ($releaseSha -notmatch "^[0-9a-f]{40}$") {
+            throw "无法解析打包源码提交 / Unable to resolve the packaged source SHA: $releaseSha"
+          }
           "RELEASE_TAG=$releaseTag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Release tag: $releaseTag"
+          "RELEASE_SHA=$releaseSha" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Release tag: $releaseTag; packaged SHA: $releaseSha"
 
       - name: Report initial disk space
         shell: pwsh
@@ -100,13 +112,14 @@ jobs:
             Format-Table -AutoSize |
             Out-Host
 
-      # overwrite_files 允许修复打包脚本后重新运行同一标签，而不需要手动删除旧资产。
-      # overwrite_files allows rerunning the same tag after fixing the packaging script
-      # without manually deleting old assets first.
+      # overwrite_files 允许同一版本的 master 构建直接覆盖旧产物；Release 或标签不存在时会按 RELEASE_SHA 自动创建。
+      # overwrite_files lets a new master build replace old assets for the same version;
+      # when the Release or tag does not exist, it is created at RELEASE_SHA.
       - name: Upload 7z volumes to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
+          target_commitish: ${{ env.RELEASE_SHA }}
           working_directory: release-artifacts
           overwrite_files: true
           fail_on_unmatched_files: true

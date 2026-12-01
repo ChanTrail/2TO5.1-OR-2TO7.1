@@ -304,7 +304,7 @@ pnpm build
 
 ### Release 打包（维护者）
 
-正式发布链路为 **发布 GitHub Release → CI 执行全部语法检查 → CI 成功后自动分派 `.github/workflows/release-windows.yml`**；也可以手动分派该工作流并输入一个已存在的 `vX.Y.Z` 标签。工作流会校验标签与 `main.py` 版本一致，随后在 `windows-2022` 上构建便携包并上传全部 7z 分卷和 SHA256 校验文件。
+正式打包链路为 **master CI 全部语法检查通过 → 自动分派 `.github/workflows/release-windows.yml` → 构建并更新 `main.py` 对应版本的 Release**；发布 GitHub Release 时也会先执行同一套 CI，成功后再唤起同一打包工作流。也可以手动分派工作流并输入 `vX.Y.Z` 标签与可选源码 SHA。工作流会校验标签与 `main.py` 版本一致，随后在 `windows-2022` 上构建便携包并上传全部 7z 分卷和 SHA256 校验文件；同一版本的新构建会覆盖旧产物。
 
 本地调试打包流程（不安装环境、不下载模型、不压缩）：
 

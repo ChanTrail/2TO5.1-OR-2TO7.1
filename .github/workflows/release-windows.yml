@@ -123,6 +123,7 @@ jobs:
           working_directory: release-artifacts
           overwrite_files: true
           fail_on_unmatched_files: true
+          # 7z 分卷的实际文件名是 *.7z.001、*.7z.002 等；不会生成裸 *.7z。
+          # Split 7z volumes are named *.7z.001, *.7z.002, and so on; no bare *.7z file is generated.
           files: |
-            *.7z
             *.7z.*

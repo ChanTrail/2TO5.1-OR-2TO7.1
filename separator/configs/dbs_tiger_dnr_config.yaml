@@ -1,0 +1,92 @@
+# DBS-TIGER DnR 影视剧三分离模型配置。
+# DBS-TIGER DnR cinematic three-stem model configuration.
+#
+# 权重文件 / Weight file（统一镜像已使用目标文件名，无需重命名 / already uses the target filename in the unified mirror, no renaming needed）:
+# https://huggingface.co/ChanTrail/Separator/resolve/main/dbs_tiger_dnr.safetensors
+# 上游仓库 / Upstream repository: https://github.com/JusperLee/Dynamic-Band-Splitting
+# 许可 / License: Apache-2.0（代码与权重 / both code and weights）
+
+cls: DBSTIGERAdapter
+
+audio:
+  # 6 秒块：44.1 kHz * 6 = 264600。
+  # Six-second chunks: 44.1 kHz * 6 = 264600.
+  chunk_size: 264600
+  num_channels: 2
+  sample_rate: 44100
+  min_mean_abs: 0.0
+
+kwargs:
+  # 以下参数与官方权重的 config.json 完全一致。
+  # The following parameters exactly match the official weight config.json.
+  out_channels: 132
+  in_channels: 256
+  num_blocks: 8
+  upsampling_depth: 5
+  num_sources: 3
+  win: 2048
+  stride: 512
+  sample_rate: 44100
+  region_configs:
+    - start: 0
+      end: 40
+      max_chunks: 32
+      target_ratio: 1.25
+      use_energy: true
+    - start: 40
+      end: 80
+      max_chunks: 32
+      target_ratio: 1.25
+      use_energy: true
+    - start: 80
+      end: 352
+      max_chunks: 32
+      target_ratio: 8.5
+      use_energy: false
+    - start: 352
+      end: 1025
+      max_chunks: 32
+      target_ratio: 21.03125
+      use_energy: false
+  energy_feature_mode: mean_peak_std
+  dechunker_refine_kernel_size: 3
+  dechunker_refine_layers: 1
+  use_mixture_context: false
+  ratio_loss_mode: density
+  normalize_ratio_loss: true
+  ste_start_epoch: 30
+  use_fla: false
+
+training:
+  instruments:
+    # DBS-TIGER 权重输出顺序固定为 music/sfx/speech。
+    # The DBS-TIGER weight output order is fixed as music/sfx/speech.
+    - music
+    - sfx
+    - speech
+  target_instrument: null
+  use_amp: false
+
+inference:
+  # batch_size 必须保持 1：router 把频率维折叠进 batch（batch×freq 的 BiLSTM 序列），
+  # 显存随 batch 超线性增长——8GB 显卡实测 batch=4 直接 OOM，batch=1 峰值约 2.2GB。
+  # batch_size must stay at 1: the router folds the frequency axis into the batch
+  # (batch×freq BiLSTM sequences), so VRAM grows super-linearly with batch size —
+  # batch=4 OOMs on an 8 GB GPU in measurements while batch=1 peaks at about 2.2 GB.
+  batch_size: 1
+  # 上游训练与评估使用 6 秒窗口 / 3 秒 hop（1/2 重叠）；hop=chunk/2 的 Hann 窗满足
+  # COLA 完美重建，块边界无伪影。曾使用 1.5 秒 hop（1/4 重叠）但实测 60 秒立体声
+  # 分离需 88 秒（0.69x 实时）——LSTM 路由架构使模型计算密集，4x 重叠的边际收益
+  # 远不抵双倍算力代价，因此回到上游评估协议使用的 1/2 重叠。
+  # Upstream training and evaluation use a 6-second window with a 3-second hop
+  # (half overlap); Hann windows at hop=chunk/2 satisfy COLA perfect reconstruction
+  # with artifact-free boundaries. A 1.5-second hop (quarter overlap) was once used,
+  # but measurements show 60 s of stereo takes 88 s to separate (0.69x realtime) —
+  # the LSTM routing architecture makes the model compute-dense, so the marginal
+  # benefit of 4x overlap nowhere near justifies twice the compute, and this returns
+  # to the half overlap of the upstream evaluation protocol.
+  chunk_size: 264600
+  hop_size: 132300
+  # num_overlap 仅作为缺少 hop_size 时的兼容回退：264600 / 2 = 132300。
+  # num_overlap is only a compatibility fallback when hop_size is absent: 264600 / 2 = 132300.
+  num_overlap: 2

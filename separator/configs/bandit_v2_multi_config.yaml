@@ -1,0 +1,101 @@
+# Bandit v2 DnR 影视剧三分离模型配置。
+# Bandit v2 DnR cinematic three-stem model configuration.
+#
+# 权重文件 / Weight file:
+# https://huggingface.co/ChanTrail/Separator/resolve/main/bandit_v2_multi.ckpt
+# 配套配置 / Companion config:
+# https://huggingface.co/ChanTrail/Separator/resolve/main/bandit_v2_multi_config.yaml
+
+cls: Bandit
+
+audio:
+  # 8 秒块：48 kHz * 8 = 384000。
+  # Eight-second chunks: 48 kHz * 8 = 384000.
+  chunk_size: 384000
+  num_channels: 2
+  sample_rate: 48000
+  min_mean_abs: 0.0
+
+kwargs:
+  in_channels: 1
+  # DnR v3 / Bandit v2 使用 48 kHz；显式声明以避免适配层默认值造成误解。
+  # DnR v3 / Bandit v2 uses 48 kHz; declare it explicitly to avoid ambiguity from adapter defaults.
+  fs: 48000
+  stems:
+    - speech
+    - music
+    - sfx
+  band_type: musical
+  n_bands: 64
+  normalize_channel_independently: false
+  treat_channel_as_feature: true
+  n_sqm_modules: 8
+  emb_dim: 128
+  rnn_dim: 256
+  bidirectional: true
+  rnn_type: GRU
+  mlp_dim: 512
+  hidden_activation: Tanh
+  hidden_activation_kwargs: null
+  complex_mask: true
+  use_freq_weights: true
+  n_fft: 2048
+  win_length: 2048
+  hop_length: 512
+  window_fn: hann_window
+  wkwargs: null
+  power: null
+  center: true
+  normalized: true
+  pad_mode: reflect
+  onesided: true
+
+training:
+  batch_size: 4
+  gradient_accumulation_steps: 4
+  grad_clip: 0
+  instruments:
+    - speech
+    - music
+    - sfx
+  lr: 9.0e-05
+  patience: 2
+  reduce_factor: 0.95
+  target_instrument: null
+  num_epochs: 1000
+  num_steps: 1000
+  q: 0.95
+  coarse_loss_clip: true
+  ema_momentum: 0.999
+  optimizer: adam
+  other_fix: true
+  use_amp: true
+
+augmentations:
+  enable: true
+  loudness: true
+  loudness_min: 0.5
+  loudness_max: 1.5
+  mixup: true
+  mixup_probs: !!python/tuple
+    - 0.2
+    - 0.02
+  mixup_loudness_min: 0.5
+  mixup_loudness_max: 1.5
+  all:
+    channel_shuffle: 0.5
+    random_inverse: 0.1
+    random_polarity: 0.5
+
+inference:
+  # batch_size=1 优先保证 3-4 GB 显存显卡可用；高端显卡可尝试提高到 2-4。
+  # batch_size=1 prioritizes compatibility with 3-4 GB VRAM GPUs; high-end GPUs may try 2-4.
+  batch_size: 1
+  # 上游推理配置使用 8 秒窗口与 1 秒 hop，并用 Hann 窗重叠相加降低块边界接缝。
+  # The upstream inference configuration uses 8-second windows with a 1-second hop
+  # and Hann-windowed overlap-add to reduce chunk-boundary seams.
+  chunk_size: 384000
+  hop_size: 48000
+  # num_overlap 仅作为缺少 hop_size 时的兼容回退：384000 / 8 = 48000。
+  # num_overlap is only a compatibility fallback when hop_size is absent: 384000 / 8 = 48000.
+  num_overlap: 8

@@ -1,0 +1,97 @@
+# 模型注册表 / Model registry
+#
+# 按音源模式（music / cinematic）分组注册分离模型；组内列表顺序即设置页展示顺序。
+# Models are registered in groups by stem mode (music / cinematic); list order
+# within each group is the display order on the setup page.
+#
+# 字段说明 / Fields:
+#   name:           展示名称 / Display name
+#   separator:      推理后端类型 / Inference backend type
+#                   (bs_roformer | mel_band_roformer | bandit_v2 | dbs_tiger | sfc_locoformer)
+#   model_files:    权重候选文件列表，第一个已下载的生效 / Weight candidates; the first downloaded file wins
+#   config_file:    separator/configs/ 中的 YAML 配置 / YAML config inside separator/configs/
+#   description:    模型介绍 / Model description
+#   recommended:    是否为该模式推荐模型 / Whether the model is recommended within its mode
+#   feature_tag:    特点标签 / Feature tag
+#   extract_instrumental: 可选，是否额外生成 instrumental 残差轨；省略时按模式默认
+#                         Optional instrumental-residual flag; defaults to the mode profile when omitted
+#
+# 许可徽章按 separator 类型自动附加，无需在此声明。
+# License badges attach automatically per separator type and need no declaration here.
+#
+# 模型文件位于 / Model files are located in: separator/models/
+# 配置文件位于 / Config files are located in: separator/configs/
+#
+# 权重下载 / Weight downloads:
+#   所有模型权重与配套 YAML 配置统一托管在 ChanTrail 镜像仓库：
+#   All model weights and companion YAML configs are hosted in the unified ChanTrail mirror:
+#     https://huggingface.co/ChanTrail/Separator
+#   直链 / Direct links:
+#     BS-RoFormer SW Fixed:
+#       https://huggingface.co/ChanTrail/Separator/resolve/main/BS-Rofo-SW-Fixed.ckpt
+#     Logic BS-RoFormer (ckpt):
+#       https://huggingface.co/ChanTrail/Separator/resolve/main/logic_bs_roformer.ckpt
+#     Logic BS-RoFormer (pt):
+#       https://huggingface.co/ChanTrail/Separator/resolve/main/logic_roformer.pt
+#     Bandit v2:
+#       https://huggingface.co/ChanTrail/Separator/resolve/main/bandit_v2_multi.ckpt
+#     DBS-TIGER:
+#       https://huggingface.co/ChanTrail/Separator/resolve/main/dbs_tiger_dnr.safetensors
+#     SFC-LoCoformer（非商业许可 / non-commercial license）:
+#       https://huggingface.co/ChanTrail/Separator/resolve/main/sfc_locoformer_medium_dnr.pth
+
+music:
+  - name: BS-RoFormer SW Fixed
+    separator: bs_roformer
+    model_files:
+      - BS-Rofo-SW-Fixed.ckpt
+    config_file: BS-Rofo-SW-Fixed.yaml
+    description: 公开可下载的最强音乐六轨模型，分离人声/低音/鼓/吉他/钢琴/其他
+    recommended: true
+    feature_tag: 质量最强
+
+  - name: Logic BS-RoFormer (ckpt)
+    separator: bs_roformer
+    model_files:
+      - logic_bs_roformer.ckpt
+    config_file: logic_pro_config_v1.yaml
+    description: LogicPro 社区训练的音乐六轨备选权重（ckpt 格式）
+    recommended: false
+    feature_tag: 备选权重
+
+  - name: Logic BS-RoFormer (pt)
+    separator: bs_roformer
+    model_files:
+      - logic_roformer.pt
+    config_file: logic_pro_config_v1.yaml
+    description: LogicPro 社区训练的音乐六轨备选权重（pt 格式）
+    recommended: false
+    feature_tag: 备选权重
+
+cinematic:
+  - name: SFC-LoCoformer Medium DnR
+    separator: sfc_locoformer
+    model_files:
+      - sfc_locoformer_medium_dnr.pth
+    config_file: sfc_locoformer_dnr_config.yaml
+    description: 频谱特征压缩架构，影视对白/音乐/音效分离质量最强；权重为非商业许可
+    recommended: true
+    feature_tag: 质量最强
+
+  - name: Bandit v2 DnR
+    separator: bandit_v2
+    model_files:
+      - bandit_v2_multi.ckpt
+    config_file: bandit_v2_multi_config.yaml
+    description: 唯一以多语言 DnR v3 数据训练的开放影视剧模型，非英语内容表现更稳
+    recommended: true
+    feature_tag: 多语言训练，追求中文人声完全分离必选
+
+  - name: DBS-TIGER DnR
+    separator: dbs_tiger
+    model_files:
+      - dbs_tiger_dnr.safetensors
+    config_file: dbs_tiger_dnr_config.yaml
+    description: 约 1M 参数的动态频带切分模型，推理最快、显存占用最低，许可宽松
+    recommended: false
+    feature_tag: 轻量快速

@@ -1,43 +1,100 @@
 """
-Web GUI 混音器 - 用于调整多声道混音的音量并实时试听
-支持多个音频文件的批量处理
-包含设置页面用于选择处理模式和目录
+Web GUI 混音器外层组装模块。
+Web GUI mixer outer assembly module.
+
+该文件负责 Flask 路由、批处理会话和浏览器交互；模型注册、声道布局与音频混合的
+内部逻辑已拆分到 ``web_core`` 包中，便于测试和后续扩展。
+This file owns Flask routes, batch-processing sessions, and browser interaction.
+Model registration, channel layouts, and audio-mixing internals are split into
+the ``web_core`` package for testability and future extension.
 """
 
-import os
+import copy
 import gc
-import json
-import threading
-import webbrowser
-import signal
+import hashlib
+import os
+import queue
+import re
 import shutil
 import subprocess
-import hashlib
-import re
-from flask import (
-    Flask,
-    render_template,
-    request,
-    jsonify,
-    send_file,
-    send_from_directory,
-    redirect,
-    url_for,
-)
-from pydub import AudioSegment
-import numpy as np
-import soundfile as sf
+import sys
 import tempfile
-import copy
+import threading
+import webbrowser
 from tkinter import Tk, filedialog
 
-app = Flask(__name__, template_folder="web_templates", static_folder="web_static")
+import soundfile as sf
+from flask import (
+    Flask,
+    abort,
+    jsonify,
+    redirect,
+    request,
+    send_file,
+    send_from_directory,
+    url_for,
+)
+
+# 核心音频与模型逻辑放在 web_core 中，当前文件只负责 Web 层组装。
+# Core audio and model logic lives in web_core; this file is the Web assembly layer.
+from web_core.audio_mixing import compute_level_envelope, generate_preview_audio, load_source_audio
+from web_core.channel_layouts import get_channel_order, get_default_channel_config
+from web_core.config_store import load_slots, save_slots
+from web_core.model_registry import (
+    SOURCE_LAYOUTS,
+    get_source_layout_profile,
+    load_model_configs,
+)
+
+# Vue/Vite 构建产物目录；开发时可使用 pnpm --dir frontend dev 并通过 Vite 代理访问 API。
+# Vue/Vite build output directory; during development use pnpm --dir frontend dev and let Vite proxy API requests.
+FRONTEND_DIST = os.path.abspath(os.path.join(os.path.dirname(__file__), "frontend", "dist"))
+# Vite 使用 ``/app/`` base；Flask 的 ``/app/*`` 静态路由负责 hashed assets。
+# Vite uses the ``/app/`` base; Flask's ``/app/*`` static route serves hashed assets.
+app = Flask(__name__, static_folder=FRONTEND_DIST, static_url_path="/app")
+
+
+def _serve_vue_app():
+    """
+    返回 Vue SPA 的 index.html；未构建时给出明确构建说明。
+    Serve the Vue SPA index.html, or show clear build instructions when it is missing.
+
+    Params：
+        无 / None
+
+    Returns:
+        Response：SPA HTML 或构建提示 / SPA HTML or a build instruction response.
+    """
+    index_path = os.path.join(FRONTEND_DIST, "index.html")
+    if os.path.exists(index_path):
+        return send_from_directory(FRONTEND_DIST, "index.html")
+    return (
+        (
+            """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>前端未构建</title></head>"""
+            """<body style="font-family:sans-serif;padding:2rem"><h1>Vue 前端尚未构建</h1>"""
+            """<p>请运行 <code>pnpm --dir frontend install</code>，然后运行 """
+            """<code>pnpm --dir frontend build</code> 后重新启动。</p></body></html>"""
+        ),
+        503,
+        {"Content-Type": "text/html; charset=utf-8"},
+    )
 
 
 def sanitize_filename(filename):
     """
-    将文件名转换为安全的形式，避免特殊字符导致的问题
-    保留基本可读性，同时添加短哈希确保唯一性
+    将文件名转换为安全的形式，避免特殊字符导致的问题。
+    Convert a file name into a safe form that avoids special-character issues.
+
+    保留基本可读性，同时添加短哈希确保唯一性。
+    Preserve basic readability while appending a short hash for uniqueness.
+
+    Params：
+    - filename: str，原始文件名。
+      str, original file name.
+
+    Returns:
+    - tuple[str, str]：安全文件名与不含扩展名的安全基名。
+      tuple[str, str], safe file name and its safe base name without extension.
     """
     base_name = os.path.splitext(filename)[0]
     ext = os.path.splitext(filename)[1]
@@ -57,81 +114,74 @@ def sanitize_filename(filename):
     return f"{safe_base}_{hash_suffix}{ext}", f"{safe_base}_{hash_suffix}"
 
 
-class AudioFile:
-    """单个音频文件的信息"""
+def build_model_scoped_temp_names(filename, model_config):
+    """
+    构造带模型作用域的临时输入文件名。
+    Build temporary input file names scoped by model identity.
 
-    def __init__(self, name, input_dir, output_file):
+    推理输出目录继承输入文件基名；加入模型作用域可防止同一音频在音乐模型和
+    影视剧模型之间切换时误用旧 stem 缓存。
+    The inference output directory inherits the input file base name. Adding a
+    model scope prevents stale stem-cache reuse when the same audio switches
+    between music and cinematic models.
+
+    Params：
+    - filename: str，原始文件名。
+      str, original file name.
+    - model_config: dict，当前模型注册信息。
+      dict, current model-registry information.
+
+    Returns:
+    - tuple[str, str]：带作用域的临时文件名与不含扩展名的基名。
+      tuple[str, str], scoped temporary file name and its base name without extension.
+    """
+    safe_temp_name, safe_base_name = sanitize_filename(filename)
+    extension = os.path.splitext(safe_temp_name)[1]
+    model_token = "{type}_{layout}_{file}".format(
+        type=model_config.get("model_type", "bs_roformer"),
+        layout=model_config.get("source_layout", "music"),
+        file=model_config.get("model_file", "model"),
+    )
+    model_token = re.sub(r"[^\w\-]", "_", model_token)
+    scoped_base_name = f"{safe_base_name}__{model_token}"
+    return f"{scoped_base_name}{extension}", scoped_base_name
+
+
+class AudioFile:
+    """
+    单个音频文件的信息。
+    Information for one audio file.
+
+    Params：
+    - name: str，展示用文件名。
+      str, display file name.
+    - input_dir: str，分离 stem 所在目录。
+      str, directory containing separated stems.
+    - output_file: str，最终多声道输出路径。
+      str, final multichannel output path.
+    - source_layout: str，该文件所属模型的音源布局。
+      str, source layout of the model that produced this file.
+    - source_names: list[str] | None，该文件可加载的 stem 名称。
+      list[str] | None, stem names that can be loaded for this file.
+    """
+
+    def __init__(
+        self,
+        name,
+        input_dir,
+        output_file,
+        source_layout="music",
+        source_names=None,
+    ):
         self.name = name
         self.input_dir = input_dir
         self.output_file = output_file
+        self.source_layout = source_layout
+        self.source_names = list(source_names) if source_names is not None else list(SOURCE_LAYOUTS[source_layout]["stems"])
         self.source_segments = {}
         self.channel_config = {}
         self.is_loaded = False
         self.export_completed = False
-
-
-def load_model_configs():
-    """从 model.txt 加载模型配置列表"""
-    models = []
-    model_file = os.path.join(os.path.dirname(__file__), "model.txt")
-
-    if not os.path.exists(model_file):
-        return [
-            {
-                "id": "0",
-                "model_file": "BS-Rofo-SW-Fixed.ckpt",
-                "config_file": "BS-Rofo-SW-Fixed.yaml",
-                "display_name": "BS-RoFormer (默认)",
-            }
-        ]
-
-    try:
-        with open(model_file, "r", encoding="utf-8") as f:
-            for idx, line in enumerate(f):
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-
-                parts = [p.strip() for p in line.split("->")]
-                if len(parts) >= 2:
-                    model_info = {
-                        "id": str(len(models)),
-                        "model_file": parts[0],
-                        "config_file": parts[1],
-                        "display_name": (
-                            parts[2]
-                            if len(parts) >= 3
-                            else parts[0].replace(".ckpt", "").replace(".pt", "")
-                        ),
-                    }
-                    model_path = os.path.join(
-                        os.path.dirname(__file__),
-                        "bsroformer",
-                        "models",
-                        model_info["model_file"],
-                    )
-                    config_path = os.path.join(
-                        os.path.dirname(__file__),
-                        "bsroformer",
-                        "configs",
-                        model_info["config_file"],
-                    )
-                    if os.path.exists(model_path) and os.path.exists(config_path):
-                        models.append(model_info)
-    except Exception as e:
-        print(f"读取模型配置文件失败: {e}")
-
-    if not models:
-        return [
-            {
-                "id": "0",
-                "model_file": "BS-Rofo-SW-Fixed.ckpt",
-                "config_file": "BS-Rofo-SW-Fixed.yaml",
-                "display_name": "BS-RoFormer (默认)",
-            }
-        ]
-
-    return models
 
 
 MODEL_CONFIGS = load_model_configs()
@@ -151,6 +201,9 @@ class MixerSession:
         self.setup_mode = False
         self.hardware_choice = "1"
         self.model_choice = "0"
+        self.model_type = "bs_roformer"
+        self.source_layout = "music"
+        self.source_names = list(SOURCE_LAYOUTS["music"]["stems"])
         self.input_directory = ""
         self.output_directory = ""
         self.processing_status = "idle"
@@ -191,259 +244,106 @@ class MixerSession:
 mixer_session = MixerSession()
 
 
-def get_default_channel_config_51():
-    """获取 5.1 声道的默认配置"""
-    return {
-        "left_front": {
-            "name": "左前 (L)",
-            "sources": [{"source": "drums", "channel": "left", "volume": 1.0}],
-        },
-        "right_front": {
-            "name": "右前 (R)",
-            "sources": [{"source": "drums", "channel": "right", "volume": 1.0}],
-        },
-        "center": {
-            "name": "中置 (C)",
-            "sources": [{"source": "vocals", "channel": "mono", "volume": 1.0}],
-        },
-        "lfe": {
-            "name": "低音 (LFE)",
-            "sources": [{"source": "bass", "channel": "mono", "volume": 1.0}],
-        },
-        "left_surround": {
-            "name": "左环绕 (LS)",
-            "sources": [
-                {"source": "vocals", "channel": "left", "volume": 1.0},
-                {"source": "piano", "channel": "left", "volume": 1.0},
-                {"source": "guitar", "channel": "left", "volume": 1.0},
-                {"source": "other", "channel": "left", "volume": 1.0},
-            ],
-        },
-        "right_surround": {
-            "name": "右环绕 (RS)",
-            "sources": [
-                {"source": "vocals", "channel": "right", "volume": 1.0},
-                {"source": "piano", "channel": "right", "volume": 1.0},
-                {"source": "guitar", "channel": "right", "volume": 1.0},
-                {"source": "other", "channel": "right", "volume": 1.0},
-            ],
-        },
-    }
-
-
-def get_default_channel_config_71():
-    """获取 7.1 声道的默认配置"""
-    return {
-        "left_front": {
-            "name": "左前 (L)",
-            "sources": [{"source": "drums", "channel": "left", "volume": 1.0}],
-        },
-        "right_front": {
-            "name": "右前 (R)",
-            "sources": [{"source": "drums", "channel": "right", "volume": 1.0}],
-        },
-        "center": {
-            "name": "中置 (C)",
-            "sources": [{"source": "vocals", "channel": "mono", "volume": 1.0}],
-        },
-        "lfe": {
-            "name": "低音 (LFE)",
-            "sources": [{"source": "bass", "channel": "mono", "volume": 1.0}],
-        },
-        "left_surround": {
-            "name": "左环绕 (LS)",
-            "sources": [
-                {"source": "vocals", "channel": "left", "volume": 1.0},
-                {"source": "piano", "channel": "left", "volume": 1.0},
-            ],
-        },
-        "right_surround": {
-            "name": "右环绕 (RS)",
-            "sources": [
-                {"source": "vocals", "channel": "right", "volume": 1.0},
-                {"source": "piano", "channel": "right", "volume": 1.0},
-            ],
-        },
-        "rear_left_surround": {
-            "name": "左后环绕 (LB)",
-            "sources": [
-                {"source": "vocals", "channel": "left", "volume": 1.0},
-                {"source": "guitar", "channel": "left", "volume": 1.0},
-                {"source": "other", "channel": "left", "volume": 1.0},
-            ],
-        },
-        "rear_right_surround": {
-            "name": "右后环绕 (RB)",
-            "sources": [
-                {"source": "vocals", "channel": "right", "volume": 1.0},
-                {"source": "guitar", "channel": "right", "volume": 1.0},
-                {"source": "other", "channel": "right", "volume": 1.0},
-            ],
-        },
-    }
-
-
-def load_source_audio(input_dir):
-    """加载分离后的音频文件"""
-    channels = ["vocals", "bass", "drums", "guitar", "piano", "other"]
-    source_segments = {}
-
-    for channel in channels:
-        channel_file = os.path.join(input_dir, f"{channel}.wav")
-        if os.path.isfile(channel_file):
-            audio = AudioSegment.from_file(channel_file)
-            audio = audio.set_frame_rate(48000)
-            source_segments[channel] = audio
-            print(f"已加载: {channel}.wav")
-        else:
-            print(f"文件 {channel_file} 不存在")
-            source_segments[channel] = None
-
-    return source_segments
-
-
-def get_channel_audio_data(source_segments, source_name, channel_type):
-    """获取指定音源的声道数据"""
-    audio = source_segments.get(source_name)
-    if audio is None:
-        return None
-
-    if channel_type == "mono":
-        mono = audio.set_channels(1)
-        return np.array(mono.get_array_of_samples(), dtype=np.float32) / 32768.0
-    elif channel_type == "left":
-        if audio.channels == 2:
-            samples = np.array(audio.get_array_of_samples(), dtype=np.float32)
-            samples = samples.reshape((-1, 2))
-            return samples[:, 0] / 32768.0
-        else:
-            return np.array(audio.get_array_of_samples(), dtype=np.float32) / 32768.0
-    elif channel_type == "right":
-        if audio.channels == 2:
-            samples = np.array(audio.get_array_of_samples(), dtype=np.float32)
-            samples = samples.reshape((-1, 2))
-            return samples[:, 1] / 32768.0
-        else:
-            return np.array(audio.get_array_of_samples(), dtype=np.float32) / 32768.0
-
-    return None
-
-
-def mix_channel(source_segments, channel_config):
-    """根据配置混合单个输出声道"""
-    mixed = None
-    source_count = 0
-
-    for source_config in channel_config.get("sources", []):
-        source_name = source_config["source"]
-        channel_type = source_config["channel"]
-        volume = source_config.get("volume", 1.0)
-
-        audio_data = get_channel_audio_data(source_segments, source_name, channel_type)
-        if audio_data is not None:
-            audio_data = audio_data * volume
-            if mixed is None:
-                mixed = audio_data.copy()
-            else:
-                min_len = min(len(mixed), len(audio_data))
-                mixed = mixed[:min_len] + audio_data[:min_len]
-            source_count += 1
-
-    if mixed is not None and source_count > 1:
-        mixed = mixed / np.sqrt(source_count)
-
-    return mixed
-
-
-def normalize_audio_array(audio_array, target_peak=0.95):
+def get_default_channel_config_51(source_layout="music"):
     """
-    对音频数组进行归一化，防止削波
+    获取 5.1 声道默认配置的兼容包装器。
+    Compatibility wrapper for the default 5.1 channel configuration.
 
-    Parameters:
-    ----------
-    audio_array : np.ndarray
-        音频数组
-    target_peak : float
-        目标峰值 (0-1)
+    Params：
+    - source_layout: str，音源布局标识。
+      str, source-layout identifier.
 
     Returns:
-    -------
-    np.ndarray
-        归一化后的音频数组
+    - dict：5.1 默认配置。
+      dict, default 5.1 configuration.
     """
-    max_val = np.max(np.abs(audio_array))
-    if max_val > target_peak:
-        audio_array = audio_array * (target_peak / max_val)
-    return audio_array
+    return get_default_channel_config(5, source_layout)
 
 
-def generate_preview_audio(source_segments, channel_config, channel_count):
-    """生成预览音频文件"""
-    if channel_count == 5:
-        channel_order = [
-            "left_front",
-            "right_front",
-            "center",
-            "lfe",
-            "left_surround",
-            "right_surround",
-        ]
-    else:
-        channel_order = [
-            "left_front",
-            "right_front",
-            "center",
-            "lfe",
-            "left_surround",
-            "right_surround",
-            "rear_left_surround",
-            "rear_right_surround",
-        ]
+def get_default_channel_config_71(source_layout="music"):
+    """
+    获取 7.1 声道默认配置的兼容包装器。
+    Compatibility wrapper for the default 7.1 channel configuration.
 
-    mixed_channels = []
-    for ch_name in channel_order:
-        ch_config = channel_config.get(ch_name, {})
-        mixed = mix_channel(source_segments, ch_config)
-        if mixed is not None:
-            mixed_channels.append(mixed)
-        else:
-            duration = 0
-            for seg in source_segments.values():
-                if seg is not None:
-                    duration = max(
-                        duration, len(seg.get_array_of_samples()) // seg.channels
-                    )
-                    break
-            mixed_channels.append(np.zeros(duration, dtype=np.float32))
+    Params：
+    - source_layout: str，音源布局标识。
+      str, source-layout identifier.
 
-    min_len = min(len(ch) for ch in mixed_channels if len(ch) > 0)
-    mixed_channels = [ch[:min_len] for ch in mixed_channels]
-
-    multi_channel = np.column_stack(mixed_channels)
-
-    multi_channel = normalize_audio_array(multi_channel, target_peak=0.9)
-
-    return multi_channel
+    Returns:
+    - dict：7.1 默认配置。
+      dict, default 7.1 configuration.
+    """
+    return get_default_channel_config(7, source_layout)
 
 
 @app.route("/")
 def index():
-    """根据模式决定显示设置页面还是混音器"""
+    """
+    根据当前处理状态跳转到设置页或混音页。
+    Redirect to the setup page or mixer page according to the current processing state.
+
+    Params：
+        无 / None
+
+    Returns：
+        Response：页面重定向响应 / page redirect response.
+    """
     if mixer_session.setup_mode and not mixer_session.is_ready:
-        return render_template("setup.html")
+        return redirect(url_for("setup_page"))
     return redirect(url_for("mixer_page"))
 
 
 @app.route("/setup")
 def setup_page():
-    """设置页面"""
-    return render_template("setup.html")
+    """
+    返回 Vue 设置页入口。
+    Return the Vue setup-page entry.
+
+    Params：
+        无 / None
+
+    Returns：
+        Response：SPA 页面响应 / SPA page response.
+    """
+    return _serve_vue_app()
 
 
 @app.route("/mixer")
 def mixer_page():
-    """混音器页面"""
-    return render_template("mixer.html")
+    """
+    返回 Vue 混音页入口。
+    Return the Vue mixer-page entry.
+
+    Params：
+        无 / None
+
+    Returns：
+        Response：SPA 页面响应 / SPA page response.
+    """
+    return _serve_vue_app()
+
+
+@app.route("/<path:asset_path>")
+def frontend_asset(asset_path):
+    """
+    托管 Vite 静态资源，并为浏览器直达的 SPA 路径提供入口回退。
+    Serve Vite static assets and provide an entry fallback for direct SPA navigation.
+
+    Params：
+        asset_path (str): 请求的资源相对路径 / requested relative asset path.
+
+    Returns：
+        Response：静态资源或 SPA 页面响应 / static asset or SPA page response.
+    """
+    if asset_path.startswith("api/"):
+        abort(404)
+
+    candidate_path = os.path.abspath(os.path.join(FRONTEND_DIST, asset_path))
+    if not candidate_path.startswith(FRONTEND_DIST + os.sep):
+        abort(404)
+    if os.path.isfile(candidate_path):
+        return send_from_directory(FRONTEND_DIST, asset_path)
+    return _serve_vue_app()
 
 
 @app.route("/api/models", methods=["GET"])
@@ -465,8 +365,6 @@ def set_model():
     else:
         return jsonify({"success": False, "error": "无效的模型ID"}), 400
 
-
-import queue
 
 _dir_request_queue = queue.Queue()
 _dir_response_queue = queue.Queue()
@@ -499,37 +397,50 @@ def process_dir_requests(root):
         while True:
             dir_type = _dir_request_queue.get_nowait()
             title = "选择音频文件所在目录" if dir_type == "input" else "选择输出目录"
-            root.attributes('-topmost', True)
+            root.attributes("-topmost", True)
             root.update()
             path = filedialog.askdirectory(parent=root, title=title, initialdir=".")
-            root.attributes('-topmost', False)
+            root.attributes("-topmost", False)
             _dir_response_queue.put(path if path else None)
     except queue.Empty:
         pass
     root.after(100, lambda: process_dir_requests(root))
 
 
-def separate_audio_internal(input_file, hardware_choice, mixer_session=None):
-    """分离音频（内部使用）
+def separate_audio_internal(input_file, hardware_choice, mixer_session=None):  # noqa: C901
+    """
+    调用 BS-RoFormer 推理脚本分离音频。
+    Run the inference script to separate audio.
+
+    Params：
+    - input_file: str，待分离的临时输入文件。
+      str, temporary input file to separate.
+    - hardware_choice: str，硬件选择；``"1"`` 表示 GPU，其余值使用 CPU。
+      str, hardware choice; ``"1"`` means GPU and other values use CPU.
+    - mixer_session: MixerSession | None，用于读取当前模型并回写进度。
+      MixerSession | None, session used to read the current model and write progress.
 
     Returns:
-        tuple: (success: bool, error_message: str or None)
+    - tuple[bool, str | None]：是否成功以及错误信息。
+      tuple[bool, str | None], success flag and error message.
     """
-    tempPath = os.path.join("temp", "separate")
-    os.makedirs(tempPath, exist_ok=True)
+    temp_path = os.path.join("temp", "separate")
+    os.makedirs(temp_path, exist_ok=True)
 
-    model_config = (
-        mixer_session.get_current_model() if mixer_session else MODEL_CONFIGS[0]
-    )
-    config_path = f"bsroformer\\configs/{model_config['config_file']}"
-    model_path = f"bsroformer\\models/{model_config['model_file']}"
+    model_config = mixer_session.get_current_model() if mixer_session else MODEL_CONFIGS[0]
+    config_path = os.path.join("separator", "configs", model_config["config_file"])
+    model_path = os.path.join("separator", "models", model_config["model_file"])
+    model_type = model_config.get("model_type", "bs_roformer")
 
     args = [
-        ".\\Python\\python",
-        "-X", "utf8",
-        "bsroformer\\inference.py",
+        # 使用启动 Web GUI 的同一个 Python 环境，避免依赖硬编码的内置 Python 目录。
+        # Use the same Python environment that started the Web GUI instead of a hard-coded bundled Python directory.
+        sys.executable,
+        "-X",
+        "utf8",
+        os.path.join("separator", "inference.py"),
         "--model_type",
-        "bs_roformer",
+        model_type,
         "--config_path",
         config_path,
         "--start_check_point",
@@ -537,9 +448,13 @@ def separate_audio_internal(input_file, hardware_choice, mixer_session=None):
         "--input_folder",
         os.path.dirname(input_file),
         "--store_dir",
-        tempPath,
-        "--extract_instrumental",
+        temp_path,
     ]
+
+    # 音乐模型需要额外生成 instrumental 残差轨；影视剧三轨模型本身已输出全部 stem。
+    # Music models additionally generate an instrumental residual stem; cinematic three-stem models already emit all stems.
+    if model_config.get("extract_instrumental", True):
+        args.append("--extract_instrumental")
 
     if hardware_choice != "1":
         args.append("--force_cpu")
@@ -565,11 +480,7 @@ def separate_audio_internal(input_file, hardware_choice, mixer_session=None):
                 break
             if line:
                 line = line.strip()
-                if (
-                    "error" in line.lower()
-                    or "exception" in line.lower()
-                    or "traceback" in line.lower()
-                ):
+                if "error" in line.lower() or "exception" in line.lower() or "traceback" in line.lower():
                     error_lines.append(line)
                 elif line.startswith("Error") or line.startswith("Exception"):
                     error_lines.append(line)
@@ -580,25 +491,15 @@ def separate_audio_internal(input_file, hardware_choice, mixer_session=None):
                         progress = int(progress_match.group(1))
                         mixer_session.processing_progress = progress
                         mixer_session.processing_message = f"音频分离中: {progress}%"
-                    elif (
-                        "Processing" in line
-                        or "loading" in line.lower()
-                        or "Loading" in line
-                    ):
+                    elif "Processing" in line or "loading" in line.lower() or "Loading" in line:
                         mixer_session.processing_message = (
-                            f"分离进行中: {line[:60]}..."
-                            if len(line) > 60
-                            else f"分离进行中: {line}"
+                            f"分离进行中: {line[:60]}..." if len(line) > 60 else f"分离进行中: {line}"
                         )
 
         process.wait()
 
         if process.returncode != 0:
-            error_msg = (
-                "\\n".join(error_lines[-5:])
-                if error_lines
-                else f"分离进程退出码: {process.returncode}"
-            )
+            error_msg = "\\n".join(error_lines[-5:]) if error_lines else f"分离进程退出码: {process.returncode}"
             return False, error_msg
 
         return True, None
@@ -620,7 +521,7 @@ def delete_files_only(folder_path):
             print(f"无法删除 {file_path}: {e}")
 
 
-def process_audio_files_thread(config):
+def process_audio_files_thread(config):  # noqa: C901
     """在后台线程中处理音频文件"""
     try:
         input_directory = config["inputDir"]
@@ -635,21 +536,36 @@ def process_audio_files_thread(config):
         mixer_session.output_directory = output_directory
         mixer_session.channel_count = 5 if channel_choice == "1" else 7
 
-        if mixer_session.channel_count == 5:
-            mixer_session.default_config = get_default_channel_config_51()
-        else:
-            mixer_session.default_config = get_default_channel_config_71()
+        # 模型元数据决定分离 stem、推理参数和默认声道布局。
+        # Model metadata determines separation stems, inference arguments, and the default channel layout.
+        model_config = mixer_session.get_current_model() or MODEL_CONFIGS[0]
+        mixer_session.model_type = model_config.get("model_type", "bs_roformer")
+        mixer_session.source_layout = model_config.get("source_layout", "music")
+        mixer_session.source_names = list(model_config.get("stems", SOURCE_LAYOUTS[mixer_session.source_layout]["stems"]))
+        mixer_session.default_config = get_default_channel_config(
+            mixer_session.channel_count,
+            mixer_session.source_layout,
+        )
 
         audio_files_to_process = []
         AUDIO_EXTENSIONS = {
-            '.wav', '.mp3', '.flac', '.ogg', '.aiff', '.aif',
-            '.m4a', '.wma', '.aac', '.opus', '.alac', '.ape',
+            ".wav",
+            ".mp3",
+            ".flac",
+            ".ogg",
+            ".aiff",
+            ".aif",
+            ".m4a",
+            ".wma",
+            ".aac",
+            ".opus",
+            ".alac",
+            ".ape",
         }
         files = [
             f
             for f in os.listdir(input_directory)
-            if os.path.isfile(os.path.join(input_directory, f))
-            and os.path.splitext(f)[1].lower() in AUDIO_EXTENSIONS
+            if os.path.isfile(os.path.join(input_directory, f)) and os.path.splitext(f)[1].lower() in AUDIO_EXTENSIONS
         ]
         total_files = len(files)
 
@@ -666,7 +582,7 @@ def process_audio_files_thread(config):
 
             original_base_name = os.path.splitext(filename)[0]
 
-            safe_temp_name, safe_base_name = sanitize_filename(filename)
+            safe_temp_name, safe_base_name = build_model_scoped_temp_names(filename, model_config)
 
             temp_file_path = os.path.join(temp_dir, safe_temp_name)
             shutil.copy(file_path, temp_file_path)
@@ -680,33 +596,21 @@ def process_audio_files_thread(config):
                 continue
 
             separate_dir = os.path.join(temp_dir, "separate", safe_base_name)
-            need_separate = True
 
-            for sound in [
-                "vocals.wav",
-                "bass.wav",
-                "drums.wav",
-                "guitar.wav",
-                "piano.wav",
-                "other.wav",
-            ]:
-                if os.path.isfile(os.path.join(separate_dir, sound)):
-                    need_separate = False
-                    break
+            # 只有当前模型声明的全部 stem 都存在时才能复用缓存；任一缺失都必须重新分离。
+            # Reuse cached output only when every stem declared by the current model exists;
+            # any missing stem requires a fresh separation pass.
+            need_separate = not all(
+                os.path.isfile(os.path.join(separate_dir, f"{source_name}.wav")) for source_name in mixer_session.source_names
+            )
 
             if need_separate:
                 mixer_session.processing_message = f"正在分离: {filename}"
                 mixer_session.processing_progress = 0
-                success, error_msg = separate_audio_internal(
-                    temp_file_path, hardware_choice, mixer_session
-                )
+                success, error_msg = separate_audio_internal(temp_file_path, hardware_choice, mixer_session)
 
                 if not success:
-                    error_detail = (
-                        f"{filename}: {error_msg}"
-                        if error_msg
-                        else f"{filename}: 分离失败（未知错误）"
-                    )
+                    error_detail = f"{filename}: {error_msg}" if error_msg else f"{filename}: 分离失败（未知错误）"
                     mixer_session.failed_files.append(error_detail)
                     mixer_session.processing_message = f"分离失败: {filename}"
                     delete_files_only(temp_dir)
@@ -726,14 +630,23 @@ def process_audio_files_thread(config):
 
         mixer_session.audio_files = []
         for info in audio_files_to_process:
-            af = AudioFile(info["name"], info["input_dir"], info["output_file"])
+            af = AudioFile(
+                info["name"],
+                info["input_dir"],
+                info["output_file"],
+                source_layout=mixer_session.source_layout,
+                source_names=mixer_session.source_names,
+            )
             af.channel_config = copy.deepcopy(mixer_session.default_config)
             mixer_session.audio_files.append(af)
 
         if mixer_session.audio_files:
             mixer_session.processing_message = "正在加载音频预览..."
             first_audio = mixer_session.audio_files[0]
-            first_audio.source_segments = load_source_audio(first_audio.input_dir)
+            first_audio.source_segments = load_source_audio(
+                first_audio.input_dir,
+                first_audio.source_names,
+            )
             first_audio.is_loaded = True
 
         mixer_session.is_ready = True
@@ -742,9 +655,7 @@ def process_audio_files_thread(config):
         success_count = len(mixer_session.audio_files)
         fail_count = len(mixer_session.failed_files)
         if fail_count > 0:
-            mixer_session.processing_message = (
-                f"处理完成，成功 {success_count} 个，失败 {fail_count} 个"
-            )
+            mixer_session.processing_message = f"处理完成，成功 {success_count} 个，失败 {fail_count} 个"
             mixer_session.processing_error = "\n".join(mixer_session.failed_files)
         else:
             mixer_session.processing_message = "处理完成"
@@ -806,6 +717,9 @@ def get_status():
         for i, af in enumerate(mixer_session.audio_files)
     ]
 
+    active_layout = current.source_layout if current else mixer_session.source_layout
+    layout_profile = get_source_layout_profile(active_layout)
+
     return jsonify(
         {
             "is_ready": mixer_session.is_ready,
@@ -815,11 +729,12 @@ def get_status():
             "current_audio_name": current.name if current else None,
             "input_dir": current.input_dir if current else "",
             "output_file": current.output_file if current else "",
-            "available_sources": list(
-                k
-                for k, v in (current.source_segments if current else {}).items()
-                if v is not None
-            ),
+            "available_sources": list(k for k, v in (current.source_segments if current else {}).items() if v is not None),
+            "source_layout": active_layout,
+            "source_layout_label": layout_profile["label_zh"],
+            "source_layout_label_en": layout_profile["label_en"],
+            "source_names": list(current.source_names if current else mixer_session.source_names),
+            "model_type": mixer_session.model_type,
             "all_exported": mixer_session.get_all_export_completed(),
         }
     )
@@ -856,7 +771,7 @@ def select_audio(index):
     audio = mixer_session.current_audio
 
     if not audio.is_loaded:
-        audio.source_segments = load_source_audio(audio.input_dir)
+        audio.source_segments = load_source_audio(audio.input_dir, audio.source_names)
         audio.is_loaded = True
 
     return jsonify(
@@ -873,12 +788,15 @@ def select_audio(index):
 def get_config():
     """获取当前声道配置"""
     current = mixer_session.current_audio
+    active_layout = current.source_layout if current else mixer_session.source_layout
     return jsonify(
         {
             "channel_config": current.channel_config if current else {},
             "channel_count": mixer_session.channel_count,
             "default_config": mixer_session.default_config,
             "current_audio_name": current.name if current else None,
+            "source_layout": active_layout,
+            "source_names": list(current.source_names if current else mixer_session.source_names),
         }
     )
 
@@ -893,6 +811,33 @@ def update_config():
     return jsonify({"status": "ok"})
 
 
+@app.route("/api/config_slots")
+def get_config_slots():
+    """读取指定布局前缀的本地配置槽"""
+    prefix = request.args.get("prefix", "")
+    try:
+        return jsonify({"slots": load_slots(prefix)})
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.route("/api/config_slots", methods=["POST"])
+def update_config_slots():
+    """保存指定布局前缀的本地配置槽到 config/ 目录"""
+    data = request.json or {}
+    prefix = data.get("prefix", "")
+    slots = data.get("slots", [])
+
+    try:
+        saved = save_slots(prefix, slots)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except OSError as exc:
+        return jsonify({"error": f"写入配置槽失败 / Failed to write slots: {exc}"}), 500
+
+    return jsonify({"status": "ok", "count": len(saved)})
+
+
 @app.route("/api/default_config")
 def get_default_config():
     """获取服务器端默认配置"""
@@ -900,6 +845,8 @@ def get_default_config():
         {
             "default_config": mixer_session.default_config,
             "channel_count": mixer_session.channel_count,
+            "source_layout": mixer_session.source_layout,
+            "source_names": list(mixer_session.source_names),
         }
     )
 
@@ -915,10 +862,10 @@ def switch_channel_mode():
 
     mixer_session.channel_count = new_channel_count
 
-    if new_channel_count == 5:
-        new_default_config = get_default_channel_config_51()
-    else:
-        new_default_config = get_default_channel_config_71()
+    new_default_config = get_default_channel_config(
+        new_channel_count,
+        mixer_session.source_layout,
+    )
 
     mixer_session.default_config = new_default_config
 
@@ -926,9 +873,7 @@ def switch_channel_mode():
     for af in mixer_session.audio_files:
         af.channel_config = copy.deepcopy(new_default_config)
         base_name = af.name
-        af.output_file = os.path.join(
-            mixer_session.output_directory, base_name + suffix
-        )
+        af.output_file = os.path.join(mixer_session.output_directory, base_name + suffix)
         af.export_completed = False
 
     return jsonify(
@@ -1000,18 +945,26 @@ def generate_preview():
         current.channel_config = data["channel_config"]
 
     try:
-        multi_channel = generate_preview_audio(
-            current.source_segments, current.channel_config, mixer_session.channel_count
-        )
+        multi_channel = generate_preview_audio(current.source_segments, current.channel_config, mixer_session.channel_count)
 
         preview_path = os.path.join(mixer_session.temp_dir, "preview.wav")
         sf.write(preview_path, multi_channel, mixer_session.sample_rate)
+
+        # 逐声道电平包络随预览一并返回，驱动前端表桥动画。
+        # The per-channel level envelope travels with the preview response to
+        # drive the frontend meter animation.
+        level_envelope = compute_level_envelope(
+            multi_channel,
+            get_channel_order(mixer_session.channel_count),
+            sample_rate=mixer_session.sample_rate,
+        )
 
         return jsonify(
             {
                 "status": "ok",
                 "preview_url": "/api/preview_audio",
                 "channels": mixer_session.channel_count + 1,
+                "level_envelope": level_envelope,
             }
         )
     except Exception as e:
@@ -1051,13 +1004,9 @@ def export_final():
         current.channel_config = data["channel_config"]
 
     try:
-        multi_channel = generate_preview_audio(
-            current.source_segments, current.channel_config, mixer_session.channel_count
-        )
+        multi_channel = generate_preview_audio(current.source_segments, current.channel_config, mixer_session.channel_count)
 
-        sf.write(
-            current.output_file, multi_channel, mixer_session.sample_rate, format="FLAC"
-        )
+        sf.write(current.output_file, multi_channel, mixer_session.sample_rate, format="FLAC")
 
         current.export_completed = True
 
@@ -1085,21 +1034,17 @@ def export_all():
         mixer_session.is_exporting = True
         mixer_session.export_results = []
 
-        files_to_export = [
-            af for af in mixer_session.audio_files if not af.export_completed
-        ]
+        files_to_export = [af for af in mixer_session.audio_files if not af.export_completed]
         mixer_session.export_total = len(files_to_export)
         mixer_session.export_progress = 0
 
         for af in files_to_export:
             if not af.is_loaded:
-                af.source_segments = load_source_audio(af.input_dir)
+                af.source_segments = load_source_audio(af.input_dir, af.source_names)
                 af.is_loaded = True
 
             try:
-                multi_channel = generate_preview_audio(
-                    af.source_segments, af.channel_config, mixer_session.channel_count
-                )
+                multi_channel = generate_preview_audio(af.source_segments, af.channel_config, mixer_session.channel_count)
                 sf.write(
                     af.output_file,
                     multi_channel,
@@ -1107,13 +1052,9 @@ def export_all():
                     format="FLAC",
                 )
                 af.export_completed = True
-                mixer_session.export_results.append(
-                    {"name": af.name, "status": "ok", "output_file": af.output_file}
-                )
+                mixer_session.export_results.append({"name": af.name, "status": "ok", "output_file": af.output_file})
             except Exception as e:
-                mixer_session.export_results.append(
-                    {"name": af.name, "status": "error", "error": str(e)}
-                )
+                mixer_session.export_results.append({"name": af.name, "status": "error", "error": str(e)})
 
             mixer_session.export_progress += 1
 
@@ -1121,9 +1062,7 @@ def export_all():
         exported_names = {r["name"] for r in mixer_session.export_results}
         for af in mixer_session.audio_files:
             if af.export_completed and af.name not in exported_names:
-                mixer_session.export_results.append(
-                    {"name": af.name, "status": "already_exported"}
-                )
+                mixer_session.export_results.append({"name": af.name, "status": "already_exported"})
 
         mixer_session.is_exporting = False
 
@@ -1145,6 +1084,43 @@ def export_progress():
             "all_exported": mixer_session.get_all_export_completed(),
         }
     )
+
+
+@app.route("/api/back_to_setup", methods=["POST"])
+def back_to_setup():
+    """
+    返回设置页：释放混音会话，但保留分离缓存与设置页选择。
+    Return to the setup page by releasing the mixing session while keeping
+    the separation cache and setup-page selections.
+
+    Params：
+        无 / None
+
+    Returns：
+        Response：重置结果；导出进行中时返回错误。
+        Response, reset result; an error is returned while an export is running.
+    """
+    if mixer_session.is_exporting:
+        return jsonify({"status": "error", "error": "导出进行中，无法返回设置页"})
+
+    mixer_session.audio_files = []
+    mixer_session.current_audio_index = 0
+    mixer_session.is_ready = False
+    mixer_session.processing_status = "idle"
+    mixer_session.processing_message = ""
+    mixer_session.processing_progress = ""
+    mixer_session.processing_error = ""
+    mixer_session.failed_files = []
+    mixer_session.export_progress = 0
+    mixer_session.export_total = 0
+    mixer_session.export_results = []
+
+    # 释放预览音频占用的内存；temp/ 下的分离缓存保留，便于重新处理后复用。
+    # Release preview-audio memory; the separation cache under temp/ is kept
+    # so a later processing run can reuse it.
+    gc.collect()
+
+    return jsonify({"status": "ok"})
 
 
 @app.route("/api/shutdown", methods=["POST"])
@@ -1171,81 +1147,120 @@ def shutdown():
 _server = None
 
 
-def start_web_mixer(input_dir, output_file, channel_count, port=5000):
+def start_web_mixer(
+    input_dir,
+    output_file,
+    channel_count,
+    port=5000,
+    source_layout="music",
+    source_names=None,
+    model_type="bs_roformer",
+):
     """
-    启动 Web 混音器（单文件模式 - 保持向后兼容）
+    启动 Web 混音器（单文件模式，保持向后兼容）。
+    Start the Web mixer in single-file mode while preserving backward compatibility.
 
-    Parameters:
-    ----------
-    input_dir : str
-        分离后的音频文件目录
-    output_file : str
-        输出文件路径
-    channel_count : int
-        声道数 (5 或 7)
-    port : int
-        Web 服务端口
+    Params：
+    - input_dir: str，分离后的音频文件目录。
+      str, directory containing separated audio stems.
+    - output_file: str，输出文件路径。
+      str, output file path.
+    - channel_count: int，全带宽声道数，支持 5 或 7。
+      int, full-bandwidth channel count; 5 or 7 are supported.
+    - port: int，Web 服务端口。
+      int, Web server port.
+    - source_layout: str，音源布局标识。
+      str, source-layout identifier.
+    - source_names: list[str] | None，stem 名称列表。
+      list[str] | None, stem-name list.
+    - model_type: str，生成这些 stem 的模型类型。
+      str, model type that generated the stems.
 
     Returns:
-    -------
-    bool
-        是否成功导出
+    - bool：是否成功导出。
+      bool, whether export completed successfully.
     """
     audio_name = os.path.basename(os.path.dirname(output_file)) or "audio"
-    audio_files = [
-        {"name": audio_name, "input_dir": input_dir, "output_file": output_file}
-    ]
-    return start_web_mixer_batch(audio_files, channel_count, port)
+    audio_files = [{"name": audio_name, "input_dir": input_dir, "output_file": output_file}]
+    return start_web_mixer_batch(
+        audio_files,
+        channel_count,
+        port,
+        source_layout=source_layout,
+        source_names=source_names,
+        model_type=model_type,
+    )
 
 
-def start_web_mixer_batch(audio_files_info, channel_count, port=5000):
+def start_web_mixer_batch(
+    audio_files_info,
+    channel_count,
+    port=5000,
+    source_layout="music",
+    source_names=None,
+    model_type="bs_roformer",
+):
     """
-    启动 Web 混音器（批量模式）
+    启动 Web 混音器（批量模式）。
+    Start the Web mixer in batch mode.
 
-    Parameters:
-    ----------
-    audio_files_info : list
-        音频文件信息列表，每项包含:
-        - name: 音频文件名
-        - input_dir: 分离后的音频目录
-        - output_file: 输出文件路径
-    channel_count : int
-        声道数 (5 或 7)
-    port : int
-        Web 服务端口
+    Params：
+    - audio_files_info: list[dict]，音频文件信息列表，每项包含 name、input_dir、output_file。
+      list[dict], audio-file information entries containing name, input_dir, and output_file.
+    - channel_count: int，全带宽声道数，支持 5 或 7。
+      int, full-bandwidth channel count; 5 or 7 are supported.
+    - port: int，Web 服务端口。
+      int, Web server port.
+    - source_layout: str，音源布局标识。
+      str, source-layout identifier.
+    - source_names: list[str] | None，stem 名称列表。
+      list[str] | None, stem-name list.
+    - model_type: str，生成这些 stem 的模型类型。
+      str, model type that generated the stems.
 
     Returns:
-    -------
-    bool
-        是否所有文件都成功导出
+    - bool：是否所有文件都成功导出。
+      bool, whether all files were exported successfully.
     """
     global mixer_session, _server
 
     mixer_session = MixerSession()
     mixer_session.channel_count = channel_count
     mixer_session.sample_rate = 48000
-
-    if channel_count == 5:
-        mixer_session.default_config = get_default_channel_config_51()
-    else:
-        mixer_session.default_config = get_default_channel_config_71()
+    mixer_session.model_type = model_type
+    mixer_session.source_layout = source_layout
+    layout_profile = get_source_layout_profile(source_layout)
+    mixer_session.source_names = list(source_names if source_names is not None else layout_profile["stems"])
+    mixer_session.default_config = get_default_channel_config(
+        channel_count,
+        source_layout,
+    )
 
     for info in audio_files_info:
-        af = AudioFile(info["name"], info["input_dir"], info["output_file"])
+        af = AudioFile(
+            info["name"],
+            info["input_dir"],
+            info["output_file"],
+            source_layout=source_layout,
+            source_names=mixer_session.source_names,
+        )
         af.channel_config = copy.deepcopy(mixer_session.default_config)
         mixer_session.audio_files.append(af)
 
     if mixer_session.audio_files:
         first_audio = mixer_session.audio_files[0]
         print(f"正在加载音频文件: {first_audio.name}...")
-        first_audio.source_segments = load_source_audio(first_audio.input_dir)
+        first_audio.source_segments = load_source_audio(
+            first_audio.input_dir,
+            first_audio.source_names,
+        )
         first_audio.is_loaded = True
 
     mixer_session.is_ready = True
 
     file_count = len(audio_files_info)
     print(f"\n{'='*50}")
-    print(f"Web 混音器已启动!")
+    print("Web 混音器已启动!")
     print(f"共 {file_count} 个音频文件待处理")
     print(f"请在浏览器中打开: http://localhost:{port}")
     print(f"{'='*50}\n")
@@ -1304,7 +1319,7 @@ def start_web_mixer_setup(port=5000):
     mixer_session.is_ready = False
 
     print(f"\n{'='*50}")
-    print(f"多声道混音工具 Web GUI")
+    print("多声道混音工具 Web GUI")
     print(f"请在浏览器中打开: http://localhost:{port}")
     print(f"{'='*50}\n")
 
@@ -1348,7 +1363,7 @@ def start_web_mixer_setup(port=5000):
     process_dir_requests(tk_root)
     try:
         tk_root.mainloop()
-    except:
+    except Exception:
         pass
 
     print("Web 混音器已关闭")
@@ -1357,8 +1372,6 @@ def start_web_mixer_setup(port=5000):
 
 
 if __name__ == "__main__":
-    import sys
-
     if len(sys.argv) >= 4:
         input_dir = sys.argv[1]
         output_file = sys.argv[2]

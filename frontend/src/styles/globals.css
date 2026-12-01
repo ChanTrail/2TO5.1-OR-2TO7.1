@@ -1,0 +1,163 @@
+/*
+ * 全局 Tailwind 主题与应用样式 / Global Tailwind theme and application styles
+ *
+ * 定义 shadcn-vue 所需的 CSS 变量、暗色主题和 Vue 组件淡入淡出过渡。
+ * Defines the CSS variables required by shadcn-vue, the dark theme, and
+ * shared Vue fade transitions.
+ */
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+}
+
+:root {
+  --radius: 0.75rem;
+  --background: oklch(0.145 0.02 260);
+  --foreground: oklch(0.96 0.01 240);
+  --card: oklch(0.19 0.025 260 / 0.82);
+  --card-foreground: oklch(0.96 0.01 240);
+  --popover: oklch(0.18 0.025 260);
+  --popover-foreground: oklch(0.96 0.01 240);
+  --primary: oklch(0.78 0.16 210);
+  --primary-foreground: oklch(0.15 0.025 260);
+  --secondary: oklch(0.25 0.035 260);
+  --secondary-foreground: oklch(0.94 0.015 240);
+  --muted: oklch(0.24 0.03 260);
+  --muted-foreground: oklch(0.68 0.025 250);
+  --accent: oklch(0.29 0.055 210);
+  --accent-foreground: oklch(0.96 0.01 240);
+  --destructive: oklch(0.65 0.22 25);
+  --destructive-foreground: oklch(0.98 0.01 25);
+  --border: oklch(0.32 0.035 260 / 0.72);
+  --input: oklch(0.28 0.035 260 / 0.88);
+  --ring: oklch(0.78 0.16 210);
+  --chart-1: oklch(0.78 0.16 210);
+  --chart-2: oklch(0.73 0.18 165);
+  --chart-3: oklch(0.82 0.17 85);
+  --chart-4: oklch(0.69 0.2 310);
+  --chart-5: oklch(0.66 0.22 25);
+}
+
+.dark {
+  --background: oklch(0.145 0.02 260);
+  --foreground: oklch(0.96 0.01 240);
+  --card: oklch(0.19 0.025 260 / 0.82);
+  --card-foreground: oklch(0.96 0.01 240);
+  --popover: oklch(0.18 0.025 260);
+  --popover-foreground: oklch(0.96 0.01 240);
+  --primary: oklch(0.78 0.16 210);
+  --primary-foreground: oklch(0.15 0.025 260);
+  --secondary: oklch(0.25 0.035 260);
+  --secondary-foreground: oklch(0.94 0.015 240);
+  --muted: oklch(0.24 0.03 260);
+  --muted-foreground: oklch(0.68 0.025 250);
+  --accent: oklch(0.29 0.055 210);
+  --accent-foreground: oklch(0.96 0.01 240);
+  --destructive: oklch(0.65 0.22 25);
+  --destructive-foreground: oklch(0.98 0.01 25);
+  --border: oklch(0.32 0.035 260 / 0.72);
+  --input: oklch(0.28 0.035 260 / 0.88);
+  --ring: oklch(0.78 0.16 210);
+}
+
+* {
+  @apply border-border outline-ring/50;
+}
+
+html {
+  @apply min-h-full;
+}
+
+body {
+  @apply min-h-screen bg-background text-foreground antialiased;
+  background-image:
+    radial-gradient(circle at top left, oklch(0.35 0.11 230 / 0.28), transparent 34rem),
+    radial-gradient(circle at bottom right, oklch(0.35 0.14 185 / 0.18), transparent 32rem),
+    linear-gradient(135deg, oklch(0.15 0.025 260), oklch(0.11 0.02 270));
+  background-attachment: fixed;
+}
+
+#app {
+  @apply min-h-screen;
+}
+
+/* Vue 淡入淡出统一过渡 / Shared Vue fade transition */
+.fade-enter-active,
+.fade-leave-active {
+  @apply transition-opacity duration-200 ease-out;
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  @apply opacity-0;
+}
+
+.fade-slide-enter-active,
+.fade-slide-leave-active {
+  @apply transition-all duration-200 ease-out;
+}
+
+.fade-slide-enter-from,
+.fade-slide-leave-to {
+  @apply translate-y-2 opacity-0;
+}
+
+/* 加载旋转动画；不依赖浏览器对 Tailwind 动画类的即时刷新。 */
+/* Loading spin animation; independent of runtime Tailwind animation-class refresh. */
+@keyframes loading-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.loading-spinner {
+  animation: loading-spin 0.9s linear infinite;
+}
+
+/* 自定义滚动条 / Custom scrollbar */
+::-webkit-scrollbar {
+  @apply h-2 w-2;
+}
+
+::-webkit-scrollbar-track {
+  @apply bg-transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  @apply rounded-full bg-muted;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  @apply bg-muted-foreground/50;
+}

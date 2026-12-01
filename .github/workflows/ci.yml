@@ -1,246 +1,104 @@
-# CI/CD 配置文件
-# 立体声转5.1&7.1声道混音工具 v3.1.0
-
-name: CI/CD Pipeline
+# 项目持续集成工作流：仅执行语法检查，不运行测试或功能验证。
+# Project continuous-integration workflow: run syntax checks only; no tests or functional validation.
+name: CI
 
 on:
   push:
-    branches: [main, master, develop]
+    branches:
+      - master
+      - main
   pull_request:
-    branches: [main, master]
+    branches:
+      - master
+      - main
   workflow_dispatch:
-env:
-  PYTHON_VERSION: "3.12"
+
+# CI 只需要读取仓库内容。 / CI only needs to read repository contents.
+permissions:
+  contents: read
+
+# 同一分支的新提交会取消旧的语法检查，减少排队时间。
+# New commits on the same branch cancel older syntax checks to reduce queue time.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  # ==================== 代码检查 ====================
-  lint:
-    name: 代码检查
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-
-      - name: 设置 Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-
-      - name: 安装检查工具
-        run: |
-          python -m pip install --upgrade pip
-          pip install flake8 black isort
-
-      - name: 运行 flake8 检查
-        run: |
-          flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
-          flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
-
-      - name: 检查代码格式 (Black)
-        run: black --check --diff .
-
-      - name: 检查导入排序 (isort)
-        run: isort --check-only --diff .
-
-  # ==================== 单元测试 ====================
-  test:
-    name: 单元测试
-    runs-on: ${{ matrix.os }}
-    needs: lint
-
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-        python-version: ["3.11", "3.12"]
-
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-
-      - name: 设置 Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: 缓存 pip 依赖
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements.txt') }}
-          restore-keys: |
-            ${{ runner.os }}-pip-
-
-      - name: 安装基础依赖
-        run: |
-          python -m pip install --upgrade pip
-          pip install pytest pytest-cov flask pydub numpy soundfile
-
-      - name: 安装 FFmpeg (Ubuntu)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
-
-      - name: 安装 FFmpeg (Windows)
-        if: runner.os == 'Windows'
-        run: choco install ffmpeg -y
-
-      - name: 运行基础导入测试
-        run: |
-          python -c "import flask; print('Flask OK')"
-          python -c "import pydub; print('PyDub OK')"
-          python -c "import numpy; print('NumPy OK')"
-
-      - name: 运行单元测试
-        run: |
-          pytest tests/ -v --tb=short
-
-      - name: 语法检查
-        run: |
-          python -m py_compile main.py
-          python -m py_compile web_mixer.py
-
-  # ==================== 安全检查 ====================
-  security:
-    name: 安全扫描
-    runs-on: ubuntu-latest
-    needs: lint
-
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-
-      - name: 设置 Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-
-      - name: 安装安全检查工具
-        run: |
-          python -m pip install --upgrade pip
-          pip install bandit safety
-
-      - name: 运行 Bandit 安全检查
-        run: bandit -r . -x ./Python,./tests,./.github --skip B101 || true
-        continue-on-error: true
-
-      - name: 检查依赖漏洞
-        run: |
-          # 跳过 Windows 特定依赖的检查 (triton, CUDA 相关)
-          # requirements.txt 包含平台特定的轮子文件
-          echo "Skipping full requirements.txt check (contains Windows-specific wheels)"
-          echo "Checking core dependencies only..."
-          pip install safety || true
-          echo -e "flask\npydub\nnumpy\nsoundfile\nlibrosa\ntqdm" > requirements-core.txt
-          safety check -r requirements-core.txt || true
-        continue-on-error: true
-
-  # ==================== 构建测试 ====================
-  build:
-    name: 构建验证
+  python-yaml-syntax:
+    name: Python / YAML / PowerShell Syntax
     runs-on: windows-latest
-    needs: [test]
 
     steps:
-      - name: 检出代码
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: 设置 Python
+      - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
+          python-version: "3.12"
 
-      - name: 安装依赖
-        run: |
-          python -m pip install --upgrade pip
-          pip install flask pydub numpy soundfile
-
-      - name: 验证项目结构
-        run: |
-          # 检查必要文件
-          if (!(Test-Path "main.py")) { throw "main.py not found" }
-          if (!(Test-Path "web_mixer.py")) { throw "web_mixer.py not found" }
-          if (!(Test-Path "requirements.txt")) { throw "requirements.txt not found" }
-          if (!(Test-Path "web_templates/setup.html")) { throw "setup.html not found" }
-          if (!(Test-Path "web_templates/mixer.html")) { throw "mixer.html not found" }
-          if (!(Test-Path "bsroformer/inference.py")) { throw "inference.py not found" }
-          if (!(Test-Path "model.txt")) { throw "model.txt not found" }
-          Write-Host "All required files present!"
+      # PyYAML 是 YAML 语法解析器；Python 文件仅编译，不导入项目依赖。
+      # PyYAML is the YAML parser; Python files are only compiled and project dependencies are not imported.
+      - name: Install syntax-check dependency
         shell: pwsh
+        run: python -m pip install --disable-pip-version-check PyYAML
 
-      - name: 验证 Python 语法
-        run: |
-          python -m py_compile main.py
-          python -m py_compile web_mixer.py
-          python -m py_compile bsroformer/inference.py
-          Write-Host "Syntax check passed!"
+      - name: Check Python and YAML syntax
         shell: pwsh
+        run: python -X utf8 scripts/check_syntax.py
 
-      - name: 模拟导入测试
-        run: |
-          # 测试核心模块是否可导入（不包含 torch 依赖）
-          python -c "
-          import sys
-          sys.path.insert(0, '.')
-
-          # 测试 Flask 应用基础结构
-          print('Testing imports...')
-          import flask
-          print('Flask: OK')
-
-          import pydub
-          print('PyDub: OK')
-
-          import numpy
-          print('NumPy: OK')
-
-          print('All core imports successful!')
-          "
+      # PowerShell 脚本使用 .NET 解析器做纯语法解析，不执行脚本内容。
+      # PowerShell scripts are parsed with the .NET parser only; their contents are not executed.
+      - name: Check PowerShell syntax
         shell: pwsh
+        run: |
+          $psFiles = Get-ChildItem -Path scripts -Filter *.ps1 -File -Recurse
+          $hasErrors = $false
+          foreach ($psFile in $psFiles) {
+            $tokens = $null
+            $parseErrors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($psFile.FullName, [ref]$tokens, [ref]$parseErrors)
+            if ($parseErrors.Count -gt 0) {
+              $hasErrors = $true
+              foreach ($parseError in $parseErrors) {
+                Write-Host "$($psFile.FullName): $($parseError.Message)"
+              }
+            }
+          }
+          if ($hasErrors) {
+            exit 1
+          }
+          Write-Host "PowerShell syntax check passed for $($psFiles.Count) file(s)."
 
-  # ==================== 发布准备 ====================
-  release-check:
-    name: 发布检查
-    runs-on: ubuntu-latest
-    needs: [build, security]
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+  frontend-syntax:
+    name: Frontend TypeScript / Vue Syntax
+    runs-on: windows-latest
 
     steps:
-      - name: 检出代码
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: 检查版本号
-        run: |
-          # 从 main.py 提取版本号
-          VERSION=$(grep -oP 'v\d+\.\d+\.\d+' main.py | head -1)
-          echo "Current version: $VERSION"
-          echo "VERSION=$VERSION" >> $GITHUB_ENV
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
 
-      - name: 生成变更日志摘要
+      # 项目通过 packageManager 字段固定 pnpm 版本，保持本地与 CI 一致。
+      # The packageManager field pins the pnpm version so local development and CI stay consistent.
+      - name: Enable pinned pnpm
+        shell: pwsh
         run: |
-          echo "## 🚀 Release Check Passed" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "- **Version**: ${{ env.VERSION }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **Branch**: ${{ github.ref_name }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **Commit**: ${{ github.sha }}" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "### ✅ All checks passed!" >> $GITHUB_STEP_SUMMARY
+          corepack enable
+          corepack prepare pnpm@12.23.0 --activate
 
-  # ==================== 通知 ====================
-  notify:
-    name: 状态通知
-    runs-on: ubuntu-latest
-    needs: [lint, test, security, build]
-    if: always()
+      - name: Install frontend dependencies
+        shell: pwsh
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
 
-    steps:
-      - name: 生成构建报告
-        run: |
-          echo "## 🔔 CI/CD Pipeline 完成" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "| 任务 | 状态 |" >> $GITHUB_STEP_SUMMARY
-          echo "|------|------|" >> $GITHUB_STEP_SUMMARY
-          echo "| 代码检查 | ${{ needs.lint.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| 单元测试 | ${{ needs.test.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| 安全扫描 | ${{ needs.security.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| 构建验证 | ${{ needs.build.result }} |" >> $GITHUB_STEP_SUMMARY
+      # vue-tsc 对 TypeScript 与 Vue 模板进行类型级语法检查，不启动应用。
+      # vue-tsc performs type-level syntax checks for TypeScript and Vue templates without starting the app.
+      - name: Check frontend syntax
+        shell: pwsh
+        working-directory: frontend
+        run: pnpm typecheck

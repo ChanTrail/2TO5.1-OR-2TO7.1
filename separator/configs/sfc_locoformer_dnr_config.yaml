@@ -1,0 +1,69 @@
+# SFC-LoCoformer DnR 影视剧三分离模型配置（medium）。
+# SFC-LoCoformer DnR cinematic three-stem model configuration (medium).
+#
+# 权重文件 / Weight file（统一镜像已使用目标文件名，无需重命名 / already uses the target filename in the unified mirror, no renaming needed）:
+# https://huggingface.co/ChanTrail/Separator/resolve/main/sfc_locoformer_medium_dnr.pth
+# 上游仓库 / Upstream repository: https://github.com/kwatcharasupat/spectral-feature-compression
+# 许可 / License: 代码 MIT；权重 CC BY-NC-SA 4.0（非商业，严禁商用 / non-commercial, no commercial use）
+
+cls: SFCLocoformerAdapter
+
+audio:
+  # 8 秒块：44.1 kHz * 8 = 352800。
+  # Eight-second chunks: 44.1 kHz * 8 = 352800.
+  chunk_size: 352800
+  num_channels: 2
+  sample_rate: 44100
+  min_mean_abs: 0.0
+
+kwargs:
+  # 以下参数与上游 merged_config.yaml 的 medium 模型一致。
+  # The following parameters match the medium model of the upstream merged_config.yaml.
+  n_src: 3
+  emb_dim: 128
+  d_inner: 96
+  n_layers: 6
+  n_heads: 8
+  attention_dim: 128
+  ffn_hidden_dim: 192
+  enc_dec_heads: 4
+  n_bands: 64
+  band_config: musical
+  n_fft: 2048
+  hop_length: 512
+  sample_rate: 44100
+  scaling: true
+  css_segment_size: 12
+  css_shift_size: 6
+
+training:
+  instruments:
+    # SFC-LoCoformer 权重输出顺序固定为 speech/music/sfx。
+    # The SFC-LoCoformer weight output order is fixed as speech/music/sfx.
+    - speech
+    - music
+    - sfx
+  target_instrument: null
+  use_amp: false
+  # checkpoint 同时包含原始权重与 EMA 权重；默认使用 EMA 权重（推理质量更稳定）。
+  # The checkpoint contains both raw and EMA weights; EMA weights are used by default
+  # (more stable inference quality).
+  use_ema_weights: true
+
+inference:
+  # batch_size=1 优先保证低显存显卡可用；8GB 显卡实测立体声峰值约 3.8 GB。
+  # batch_size=1 prioritizes compatibility with low-VRAM GPUs; the measured stereo
+  # peak is about 3.8 GB on an 8 GB GPU.
+  batch_size: 1
+  # 上游 CSS 推理使用 12 秒段（8GB 显卡 fp32 峰值约 5.7 GB，过于接近上限）；
+  # 这里改用 8 秒块与 2 秒 hop（1/4 窗口）的 Hann 窗重叠相加，在显存安全、
+  # 上下文长度与块边界平滑之间取得平衡。显存充足的显卡可恢复 12 秒块（529200）。
+  # Upstream CSS inference uses 12-second segments (fp32 peak ~5.7 GB on an 8 GB GPU,
+  # too close to the limit); here an 8-second chunk with a 2-second hop (quarter window)
+  # and Hann-windowed overlap-add balances VRAM safety, context length, and boundary
+  # smoothness. GPUs with ample VRAM may restore the 12-second chunk (529200).
+  chunk_size: 352800
+  hop_size: 88200
+  # num_overlap 仅作为缺少 hop_size 时的兼容回退：352800 / 4 = 88200。
+  # num_overlap is only a compatibility fallback when hop_size is absent: 352800 / 4 = 88200.
+  num_overlap: 4

@@ -1,0 +1,4 @@
+# pnpm 工作区与依赖构建脚本白名单 / pnpm workspace and dependency build-script allowlist
+allowBuilds:
+  esbuild: true
+  vue-demi: true

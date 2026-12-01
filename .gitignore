@@ -1,1 +1,58 @@
-.vscode
+# 编辑器与 IDE 文件 / Editor and IDE files
+.vscode/
+.idea/
+
+# Python 缓存与测试缓存 / Python and test caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+test-results/
+
+# 本地环境目录；不要提交大型运行时文件 / Local environments; do not commit large runtime files
+.conda/
+.venv/
+venv/
+Python/
+
+# 音频处理临时文件与用户数据 / Audio-processing temporary files and user data
+temp/
+input/
+output/
+outputs/
+wandb/
+*.log
+
+# 用户本地混音配置槽 / User-local mixer configuration slots
+/config/
+
+# 前端 shadcn-vue 的 input 组件不属于音频输入目录 / The frontend shadcn-vue input component is not an audio input directory
+!frontend/src/components/ui/input/
+!frontend/src/components/ui/input/**
+
+# 模型权重体积较大，需单独下载 / Large model weights must be downloaded separately
+separator/models/*.ckpt
+separator/models/*.pt
+separator/models/*.pth
+separator/models/*.bin
+separator/models/*.safetensors
+
+# 模型调研沙盒：包含第三方仓库快照、权重副本与试听产物，不进入版本控制 / Model research sandbox:
+# contains third-party repo snapshots, weight copies, and listening artifacts; not versioned
+/test/.research/
+
+# Node.js 与前端依赖 / Node.js and frontend dependencies
+node_modules/
+*.tsbuildinfo
+
+# 构建产物 / Build artifacts
+build/
+dist/
+*.egg-info/
+
+# 本地 Release 打包工作目录与压缩产物 / Local Release packaging work directories and compressed artifacts
+release-work/
+release-artifacts/

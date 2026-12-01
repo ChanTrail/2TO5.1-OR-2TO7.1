@@ -1,12 +1,38 @@
 @echo off
+chcp 65001 >nul
+setlocal EnableExtensions
 
-REM ÔËĞĞÖ÷³ÌĞò£¬²¢Ìí¼Ó´íÎó´¦Àí
-.\Python\python -m pip install -r requirements.txt || goto :error
+REM Conda ç¯å¢ƒå®‰è£…å…¥å£ / Conda environment setup entry point
+REM è¯¥è„šæœ¬è°ƒç”¨ scripts/setup_env.ps1 å®Œæˆç¯å¢ƒåˆ›å»ºã€ä¾èµ–å®‰è£…ä¸éªŒè¯ã€‚
+REM This script invokes scripts/setup_env.ps1 to create the environment, install dependencies, and validate it.
 
-:end
+set "ROOT=%~dp0"
+set "PS_EXE="
+
+where pwsh >nul 2>nul
+if %errorlevel%==0 (
+    set "PS_EXE=pwsh"
+) else (
+    set "PS_EXE=powershell"
+)
+
+if not exist "%ROOT%scripts\setup_env.ps1" (
+    echo ç¼ºå°‘ç¯å¢ƒå®‰è£…è„šæœ¬ scripts\setup_env.ps1ã€‚
+    echo Missing environment setup script scripts\setup_env.ps1.
+    pause
+    exit /b 1
+)
+
+"%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -File "%ROOT%scripts\setup_env.ps1" %*
+if errorlevel 1 goto error
+
+echo ç¯å¢ƒå®‰è£…æµç¨‹å·²å®Œæˆã€‚
+echo Environment setup completed.
 exit /b 0
 
 :error
-echo ·¢Éú´íÎó£¬Çë¼ì²éÈÕÖ¾²¢³¢ÊÔÖØĞÂÔËĞĞ½Å±¾¡£
+echo ç¯å¢ƒå®‰è£…å¤±è´¥ï¼Œè¯·æ ¹æ®ä¸Šæ–¹æ—¥å¿—æ’æŸ¥é—®é¢˜ï¼›ç½‘ç»œä¸ç¨³å®šæ—¶å¯å°è¯•ï¼š
+echo Environment setup failed. If the network is unstable, retry with a proxy:
+echo   envInstall.bat -UseProxy
 pause
 exit /b 1

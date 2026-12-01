@@ -1,0 +1,40 @@
+# 项目级开发工具配置 / Project-level development tool configuration
+# 该文件统一 Black、isort 与 pytest 行为，避免不同开发机产生格式漂移。
+# This file centralizes Black, isort, and pytest behavior to prevent formatting drift across machines.
+
+[tool.black]
+# CI 当前允许最长 127 字符 / CI currently allows lines up to 127 characters
+line-length = 127
+target-version = ["py312"]
+# 排除本地环境、缓存、临时音频与构建产物 / Exclude local environments, caches, temporary audio, and build artifacts
+exclude = '''
+/(
+    \.git
+  | \.conda
+  | \.pytest_cache
+  | \.mypy_cache
+  | \.ruff_cache
+  | Python
+  | temp
+  | input
+  | output
+  | outputs
+  | build
+  | dist
+)/
+'''
+
+[tool.isort]
+profile = "black"
+line_length = 127
+known_first_party = ["web_mixer", "web_core"]
+# isort 使用目录名跳过规则 / isort uses directory-name skip rules
+skip = [".conda", ".venv", "venv", "Python", "temp", "input", "output", "outputs", "build", "dist"]
+
+[tool.pytest.ini_options]
+# 用户测试目录固定为 test / User tests live in the test directory
+testpaths = ["test"]
+addopts = "-ra"
+filterwarnings = [
+    "ignore::DeprecationWarning",
+]

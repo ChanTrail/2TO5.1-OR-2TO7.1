@@ -1,0 +1,22 @@
+# flake8 配置 / flake8 configuration
+# 与 Black 的 127 字符行长保持一致，并排除本地环境及生成物。
+# Keep the 127-character line length consistent with Black and exclude local environments and generated files.
+
+[flake8]
+max-line-length = 127
+max-complexity = 10
+extend-ignore = E203,W503
+exclude =
+    .git,
+    .conda,
+    .venv,
+    venv,
+    Python,
+    temp,
+    input,
+    output,
+    outputs,
+    build,
+    dist,
+    __pycache__,
+    .pytest_cache

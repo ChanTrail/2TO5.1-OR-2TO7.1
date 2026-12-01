@@ -1,0 +1,10 @@
+# 开发依赖 / Development dependencies
+# 仅在重构、测试与代码检查时安装；运行时用户可使用 setup_env.ps1 -SkipDev 跳过。
+# Install only for refactoring, testing, and linting; runtime users may skip them with setup_env.ps1 -SkipDev.
+
+# 版本已在本机 Conda 环境验证 / Versions validated in the local Conda environment
+pytest==9.2.0
+pytest-cov==7.1.0
+black==26.10.1
+isort==9.0.2
+flake8==7.5.0

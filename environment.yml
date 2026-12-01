@@ -1,0 +1,21 @@
+# Conda 基础环境定义 / Base Conda environment definition
+# 该文件只负责 Python、pip 与 FFmpeg；CUDA 版 PyTorch 及其他 Python 包由 requirements.txt 安装。
+# This file only provides Python, pip, and FFmpeg; CUDA PyTorch and other Python packages are installed via requirements.txt.
+
+name: 2to51-or-2to71
+
+channels:
+  - defaults
+
+dependencies:
+  # Python 3.12 与当前 Windows Triton 轮子（cp312）保持兼容。
+  # Python 3.12 remains compatible with the current Windows Triton wheel (cp312).
+  - python=3.12
+
+  # pip 用于安装 requirements.txt 中的 CUDA PyTorch 与深度学习依赖。
+  # pip installs CUDA PyTorch and deep-learning dependencies from requirements.txt.
+  - pip
+
+  # FFmpeg 可执行文件供 pydub 读取、转码与导出音频使用。
+  # The FFmpeg executable is used by pydub for audio decoding, transcoding, and export.
+  - ffmpeg

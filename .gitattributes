@@ -1,0 +1,19 @@
+# Git 行尾与文本编码规则 / Git line-ending and text-encoding rules
+# Windows 批处理与 PowerShell 脚本保留 CRLF；源码和文档在仓库中使用 LF。
+# Keep CRLF for Windows batch and PowerShell scripts; store source code and documentation with LF.
+
+* text=auto
+
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+*.py text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.toml text eol=lf
+*.html text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+.flake8 text eol=lf

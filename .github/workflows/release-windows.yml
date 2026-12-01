@@ -1,13 +1,11 @@
 # Windows Release 便携包工作流 / Windows Release portable package workflow
-# 构建包含完整 CUDA Python 运行环境、Vue 前端、FFmpeg 与全部模型权重的解压即用 7z 分卷。
+# 由 CI 在 Release 语法检查成功后自动调用，也可通过 workflow_dispatch 手动触发。
 # Build an extraction-ready 7z volume set containing the complete CUDA Python runtime,
-# Vue frontend, FFmpeg, and all model weights.
+# Vue frontend, FFmpeg, and all model weights. CI dispatches it after release syntax checks succeed,
+# and maintainers can also run it manually through workflow_dispatch.
 name: Release Windows Portable
 
 on:
-  release:
-    types:
-      - published
   workflow_dispatch:
     inputs:
       release_tag:
@@ -22,7 +20,7 @@ permissions:
 # 同一标签只允许一个打包任务，避免重复上传同一个资产。
 # Only one packaging job may run for a tag, preventing duplicate uploads of the same asset.
 concurrency:
-  group: release-windows-${{ github.event.release.tag_name || inputs.release_tag || github.ref }}
+  group: release-windows-${{ inputs.release_tag }}
   cancel-in-progress: false
 
 jobs:
@@ -38,19 +36,14 @@ jobs:
       - name: Checkout release tag
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.release.tag_name || inputs.release_tag }}
+          ref: ${{ inputs.release_tag }}
 
-      # 手动触发时读取输入标签；Release 触发时读取 Release 标签，并校验 vX.Y.Z 格式。
-      # Manual runs read the input tag; release runs read the release tag. Both are validated as vX.Y.Z.
+      # 读取手动或 CI 自动分派时传入的 Release 标签，并校验 vX.Y.Z 格式。
+      # Read the release tag supplied by a manual or automated CI dispatch, then validate the vX.Y.Z format.
       - name: Resolve and validate release tag
         shell: pwsh
         run: |
-          $releaseTag = if ($env:GITHUB_EVENT_NAME -eq "release") {
-            "${{ github.event.release.tag_name }}"
-          }
-          else {
-            "${{ inputs.release_tag }}"
-          }
+          $releaseTag = "${{ inputs.release_tag }}"
           if ($releaseTag -notmatch "^v\d+\.\d+\.\d+$") {
             throw "Release 标签必须为 vX.Y.Z / The release tag must use the vX.Y.Z format: $releaseTag"
           }

@@ -1,5 +1,6 @@
-# 项目持续集成工作流：仅执行语法检查，不运行测试或功能验证。
+# 项目持续集成工作流：仅执行语法检查，不运行测试或功能验证；Release 发布后成功会自动唤起打包工作流。
 # Project continuous-integration workflow: run syntax checks only; no tests or functional validation.
+# A successful CI run for a published release automatically dispatches the packaging workflow.
 name: CI
 
 on:
@@ -11,11 +12,16 @@ on:
     branches:
       - master
       - main
+  release:
+    types:
+      - published
   workflow_dispatch:
 
-# CI 只需要读取仓库内容。 / CI only needs to read repository contents.
+# CI 需要读取仓库内容；Release 链路还需要调用 workflow_dispatch。
+# CI reads repository contents; the Release chain also needs workflow_dispatch access.
 permissions:
   contents: read
+  actions: write
 
 # 同一分支的新提交会取消旧的语法检查，减少排队时间。
 # New commits on the same branch cancel older syntax checks to reduce queue time.
@@ -102,3 +108,31 @@ jobs:
         shell: pwsh
         working-directory: frontend
         run: pnpm typecheck
+
+  trigger-windows-release:
+    name: Trigger Windows Release Packaging
+    runs-on: windows-latest
+    needs:
+      - python-yaml-syntax
+      - frontend-syntax
+    # 仅 Release 发布触发的 CI 在全部语法检查成功后唤起打包；push、PR 与手动 CI 不会发布产物。
+    # Only release-triggered CI dispatches packaging after all syntax checks pass;
+    # push, pull-request, and manual CI runs never publish artifacts.
+    if: github.event_name == 'release'
+
+    steps:
+      - name: Dispatch Windows release workflow
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_REF: ${{ github.event.repository.default_branch }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:RELEASE_TAG)) {
+            throw "Release 事件缺少标签 / The release event did not provide a tag"
+          }
+          if ([string]::IsNullOrWhiteSpace($env:RELEASE_REF)) {
+            $env:RELEASE_REF = "master"
+          }
+          gh workflow run release-windows.yml --ref $env:RELEASE_REF --field "release_tag=$env:RELEASE_TAG"
+          Write-Host "CI 成功，已唤起 Windows Release 打包 / CI succeeded; dispatched Windows Release packaging for $env:RELEASE_TAG"

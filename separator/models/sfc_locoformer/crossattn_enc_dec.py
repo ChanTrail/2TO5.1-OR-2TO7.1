@@ -6,6 +6,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.nn.attention import SDPBackend, sdpa_kernel
+from .autocast import autocast_for_tensor_arg
 
 from .enc_dec_base import DecoderBase, EncoderBase, RMSNorm, SwiGLUMLP
 
@@ -227,7 +228,7 @@ class MultiHeadCrossAttention(nn.Module):
             self.pos_bias = None
             self.sdpa_kernel = [SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH]
 
-    @torch.autocast("cuda", enabled=True, dtype=torch.bfloat16)
+    @autocast_for_tensor_arg(dtype=torch.bfloat16)
     def forward(self, x_kv: torch.Tensor, x_q: torch.Tensor):
         n_batch, kv_len = x_kv.shape[:2]
         q_len = x_q.shape[1]

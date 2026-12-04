@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: Apache-2.0 license
 
 import math
+from functools import wraps
 from typing import Union
 
 import torch
@@ -13,8 +14,25 @@ import torch.nn.functional as F
 from packaging.version import parse as V
 from torch.nn.attention import SDPBackend, sdpa_kernel
 from torch.utils.checkpoint import checkpoint
+from .autocast import autocast_for_tensor_arg
 
 is_torch_2_0_plus = V(torch.__version__) >= V("2.0.0")
+
+
+def _disable_autocast_for_input(fn):
+    """Disable autocast using the device type of the input tensor."""
+
+    @wraps(fn)
+    def wrapped(self, x: torch.Tensor, *args, **kwargs):
+        device_type = x.device.type
+
+        if device_type in ("cpu", "cuda", "xpu"):
+            with torch.autocast(device_type=device_type, enabled=False):
+                return fn(self, x, *args, **kwargs)
+
+        return fn(self, x, *args, **kwargs)
+
+    return wrapped
 
 
 class BSLocoformer(nn.Module):
@@ -131,7 +149,7 @@ class BSLocoformer(nn.Module):
         self.masking = masking
         self.checkpointing = checkpointing
 
-    @torch.autocast("cuda", enabled=True, dtype=torch.bfloat16)
+    @autocast_for_tensor_arg(dtype=torch.bfloat16)
     def forward(self, input: torch.Tensor, *args, **kwargs) -> torch.Tensor:
         """Forward.
 
@@ -488,7 +506,7 @@ class RMSGroupNorm(nn.Module):
         else:
             self.register_parameter("beta", None)
 
-    @torch.cuda.amp.autocast(enabled=False)
+    @_disable_autocast_for_input
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         dtype_in = x.dtype
 

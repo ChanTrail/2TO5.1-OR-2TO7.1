@@ -49,7 +49,8 @@ class Attend(nn.Module):
         self.dropout = dropout # Store dropout if needed for einsum/SDPA path
 
         # Determine which attention mechanism to *try* first
-        self.use_sage = flash and _has_sage_attention
+        # SageAttention is a CUDA-specific implementation.
+        self.use_sage = flash and _has_sage_attention and torch.cuda.is_available()
         self.use_pytorch_sdpa = False
         self._sdpa_checked = False # Flag to check PyTorch version only once
 
@@ -111,22 +112,38 @@ class Attend(nn.Module):
 
         # --- Priority 2: PyTorch SDPA ---
         if self.use_pytorch_sdpa:
-             # Use PyTorch's Scaled Dot Product Attention (SDPA)
-             # It handles scaling and dropout internally.
+            # CUDA keeps the previous backend policy. Other devices use the
+            # native SDPA dispatcher without entering a CUDA-only context.
             try:
-                # print("Attempting PyTorch SDPA") # Optional: for debugging
-                # Let PyTorch choose the best backend (Flash V2, Mem Efficient, Math)
-                with torch.backends.cuda.sdp_kernel(enable_flash=True, enable_math=True, enable_mem_efficient=True):
+                if device.type == "cuda":
+                    with torch.backends.cuda.sdp_kernel(
+                        enable_flash=True,
+                        enable_math=True,
+                        enable_mem_efficient=True,
+                    ):
+                        out = F.scaled_dot_product_attention(
+                            q,
+                            k,
+                            v,
+                            attn_mask=None,
+                            dropout_p=self.dropout if self.training else 0.0,
+                            is_causal=False,
+                        )
+                else:
                     out = F.scaled_dot_product_attention(
-                        q, k, v,
-                        attn_mask=None, # Assuming no explicit mask needed here
-                        dropout_p = self.dropout if self.training else 0.,
-                        is_causal=False # Assuming not needed based on usage context
+                        q,
+                        k,
+                        v,
+                        attn_mask=None,
+                        dropout_p=self.dropout if self.training else 0.0,
+                        is_causal=False,
                     )
+
                 return out
+
             except Exception as e:
-                 print(f"PyTorch SDPA failed with error: {e}. Falling back to einsum.")
-                 self.use_pytorch_sdpa = False # Fallback to einsum on error
+                print(f"PyTorch SDPA failed with error: {e}. Falling back to einsum.")
+                self.use_pytorch_sdpa = False
 
 
         # Calculate scale

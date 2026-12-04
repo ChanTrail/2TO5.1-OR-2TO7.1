@@ -80,16 +80,20 @@ class Attend(nn.Module):
             default_scale = q.shape[-1] ** -0.5
             q = q * (self.scale / default_scale)
 
-        # Check if there is a compatible device for flash attention
+        # CUDA uses the existing backend policy. CPU and Intel XPU call
+        # PyTorch SDPA directly so they do not enter a CUDA-only context.
+        if device.type == "cuda":
+            config = self.cuda_config or self.cpu_config
 
-        config = self.cuda_config if is_cuda else self.cpu_config
-
-        # pytorch 2.0 flash attn: q, k, v, mask, dropout, softmax_scale
-
-        with torch.backends.cuda.sdp_kernel(**config._asdict()):
+            with torch.backends.cuda.sdp_kernel(**config._asdict()):
+                out = F.scaled_dot_product_attention(
+                    q, k, v,
+                    dropout_p=self.dropout if self.training else 0.
+                )
+        else:
             out = F.scaled_dot_product_attention(
                 q, k, v,
-                dropout_p = self.dropout if self.training else 0.
+                dropout_p=self.dropout if self.training else 0.
             )
 
         return out

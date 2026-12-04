@@ -88,6 +88,10 @@ augmentations:
     random_polarity: 0.5
 
 inference:
+  # Inference AMP is independent from training AMP.
+  use_amp: true
+  # Experimental Intel XPU FP32 long-sequence GRU optimization.
+  xpu_gru_precompute: false
   # batch_size=1 优先保证 3-4 GB 显存显卡可用；高端显卡可尝试提高到 2-4。
   # batch_size=1 prioritizes compatibility with 3-4 GB VRAM GPUs; high-end GPUs may try 2-4.
   batch_size: 1

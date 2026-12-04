@@ -56,3 +56,6 @@ dist/
 # 本地 Release 打包工作目录与压缩产物 / Local Release packaging work directories and compressed artifacts
 release-work/
 release-artifacts/
+
+# Intel XPU local Conda environment
+.conda-*/

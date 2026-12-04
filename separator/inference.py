@@ -29,6 +29,7 @@ sys.path.append(current_dir)
 
 # 以下本地 utils 导入必须位于 sys.path 调整后，因此保留有意的 E402。
 # The local utils imports must stay after the sys.path adjustment, so E402 is intentional.
+from utils.device import get_device_name, resolve_device  # noqa: E402
 from utils.audio_utils import denormalize_audio, draw_spectrogram, normalize_audio  # noqa: E402
 from utils.model_utils import (  # noqa: E402
     apply_tta,
@@ -145,19 +146,18 @@ def run_folder(model, args, config, device, verbose: bool = False):  # noqa: C90
 
 def proc_folder(dict_args):
     args = parse_args_inference(dict_args)
-    device = "cpu"
-    if args.force_cpu:
-        device = "cpu"
-    elif torch.cuda.is_available():
-        print("CUDA is available, use --force_cpu to disable it.")
-        device = f"cuda:{args.device_ids[0]}" if isinstance(args.device_ids, list) else f"cuda:{args.device_ids}"
-    elif torch.backends.mps.is_available():
-        device = "mps"
+    device = resolve_device(
+        force_cpu=args.force_cpu,
+        device_ids=args.device_ids,
+    )
 
-    print("Using device: ", device)
+    print(f"Using device: {device} ({get_device_name(device)})")
 
     model_load_start_time = time.time()
-    torch.backends.cudnn.benchmark = True
+
+    # cuDNN benchmark is CUDA-specific; do not enable it for Intel XPU.
+    if device.type == "cuda":
+        torch.backends.cudnn.benchmark = True
 
     model, config = get_model_from_config(args.model_type, args.config_path)
 
@@ -170,8 +170,14 @@ def proc_folder(dict_args):
 
     print("Instruments: {}".format(config.training.instruments))
 
-    # in case multiple CUDA GPUs are used and --device_ids arg is passed
-    if isinstance(args.device_ids, list) and len(args.device_ids) > 1 and not args.force_cpu:
+    # DataParallel is retained for multi-CUDA inference only.
+    # Intel XPU currently uses a single-device inference path.
+    if (
+        device.type == "cuda"
+        and isinstance(args.device_ids, list)
+        and len(args.device_ids) > 1
+        and not args.force_cpu
+    ):
         model = nn.DataParallel(model, device_ids=args.device_ids)
 
     model = model.to(device)

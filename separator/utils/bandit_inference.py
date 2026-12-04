@@ -13,14 +13,21 @@ outside the cropped region to avoid wasted computation in the reference implemen
 from __future__ import annotations
 
 import math
-from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Dict, Tuple
+
+import warnings
 
 import numpy as np
 import torch
 from torch.nn import functional as F
 from tqdm.auto import tqdm
+
+from .device import get_autocast_context
+from ..models.bandit_v2.xpu_gru import (
+    xpu_gru_precompute_backend_available,
+    xpu_gru_precompute_context,
+)
 
 
 @dataclass(frozen=True)
@@ -324,12 +331,57 @@ def demix_bandit_v2(
     result = torch.zeros((len(stems), n_channels, plan.padded_samples), dtype=torch.float32)
     window_sum = torch.zeros(plan.padded_samples, dtype=torch.float32)
 
-    use_amp = bool(getattr(config.training, "use_amp", True)) and device.type == "cuda"
-    amp_context = torch.amp.autocast("cuda", enabled=True) if use_amp else nullcontext()
+    # Inference AMP can be configured independently from training AMP.
+    # If inference.use_amp is absent, preserve the previous training.use_amp fallback.
+    inference_config = getattr(config, "inference", None)
+    inference_amp = getattr(
+        inference_config,
+        "use_amp",
+        getattr(config.training, "use_amp", True),
+    )
+    use_amp = bool(inference_amp) and device.type in ("cuda", "xpu")
+
+    use_xpu_gru_precompute = bool(
+        getattr(inference_config, "xpu_gru_precompute", False)
+    )
+
+    if use_xpu_gru_precompute:
+        fallback_reason = None
+
+        if device.type != "xpu":
+            fallback_reason = (
+                "the selected inference device is not an Intel XPU"
+            )
+        elif use_amp:
+            fallback_reason = (
+                "XPU GRU precomputation currently requires FP32 inference; "
+                "set inference.use_amp: false to enable it"
+            )
+        elif not xpu_gru_precompute_backend_available():
+            fallback_reason = (
+                "the tested PyTorch 2.8.0 XPU runtime or fused GRU cell "
+                "operator is unavailable"
+            )
+
+        if fallback_reason is not None:
+            warnings.warn(
+                "inference.xpu_gru_precompute was requested but will be "
+                "disabled for this inference run: "
+                f"{fallback_reason}. Native GRU will be used.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            use_xpu_gru_precompute = False
+
+    amp_context = get_autocast_context(device, enabled=use_amp)
     frame_iter = range(0, n_selected_frames, batch_size)
     progress = tqdm(frame_iter, desc="Bandit v2 chunks", leave=False) if pbar else frame_iter
 
-    with torch.inference_mode(), amp_context:
+    with (
+        xpu_gru_precompute_context(enabled=use_xpu_gru_precompute),
+        torch.inference_mode(),
+        amp_context,
+    ):
         for batch_start in progress:
             batch_end = min(batch_start + batch_size, n_selected_frames)
             batch = selected_frames[batch_start:batch_end].to(device, non_blocking=True)

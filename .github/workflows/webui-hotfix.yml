@@ -1,0 +1,180 @@
+name: Build WebUI Hotfix Package
+
+on:
+  push:
+    branches:
+      - feature/intel-xpu
+    paths:
+      - ".github/workflows/webui-hotfix.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-webui-hotfix:
+    name: Build WebUI hotfix ZIP
+    runs-on: windows-2022
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Enable pinned pnpm
+        shell: pwsh
+        run: |
+          corepack enable
+          corepack prepare pnpm@12.23.0 --activate
+
+      - name: Install frontend dependencies
+        shell: pwsh
+        run: |
+          pnpm -C frontend install --frozen-lockfile
+
+      - name: Build and type-check Vue frontend
+        shell: pwsh
+        run: |
+          pnpm -C frontend build
+          if ($LASTEXITCODE -ne 0) {
+            throw "Vue 前端构建或 TypeScript 类型检查失败"
+          }
+          if (-not (Test-Path "frontend/dist/index.html")) {
+            throw "缺少 frontend/dist/index.html"
+          }
+
+      - name: Assemble update-only package
+        shell: pwsh
+        run: |
+          $packageRoot = Join-Path $env:RUNNER_TEMP "webui-hotfix"
+          $frontendTarget = Join-Path $packageRoot "frontend"
+          New-Item -ItemType Directory -Path $frontendTarget -Force | Out-Null
+
+          Copy-Item -LiteralPath "web_mixer.py" -Destination (Join-Path $packageRoot "web_mixer.py") -Force
+          Copy-Item -LiteralPath "frontend/dist" -Destination $frontendTarget -Recurse -Force
+
+          $commit = (git rev-parse HEAD).Trim()
+          @"
+          WebUI Hotfix
+          Source commit: $commit
+
+          Contents:
+          - web_mixer.py
+          - frontend/dist/
+
+          This patch updates only the WebUI backend status reporting and frontend assets.
+          It does not replace Python, PyTorch, Intel XPU libraries, models, config, input,
+          output, temp, or cached separation data.
+
+          Installation:
+          1. Stop the portable application completely.
+          2. Extract this ZIP to a temporary folder.
+          3. Run PowerShell as a normal user and execute:
+             .\install.ps1 -TargetDirectory "D:\path\to\your\extracted\portable\folder"
+          4. Start the portable application again.
+
+          The installer makes a timestamped backup under _webui_backup before replacing files.
+          "@ | Set-Content -LiteralPath (Join-Path $packageRoot "README.txt") -Encoding UTF8
+
+          $installer = @'
+          [CmdletBinding()]
+          param(
+              [Parameter(Mandatory = $true)]
+              [string]$TargetDirectory
+          )
+
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = "Stop"
+
+          $sourceRoot = $PSScriptRoot
+          $targetRoot = (Resolve-Path -LiteralPath $TargetDirectory).Path
+          $sourceBackend = Join-Path $sourceRoot "web_mixer.py"
+          $sourceDist = Join-Path $sourceRoot "frontend\dist"
+          $targetBackend = Join-Path $targetRoot "web_mixer.py"
+          $targetFrontend = Join-Path $targetRoot "frontend"
+          $targetDist = Join-Path $targetFrontend "dist"
+
+          if (-not (Test-Path -LiteralPath $sourceBackend -PathType Leaf)) {
+              throw "补丁缺少 web_mixer.py"
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path $sourceDist "index.html") -PathType Leaf)) {
+              throw "补丁缺少 frontend\dist\index.html"
+          }
+          if (-not (Test-Path -LiteralPath $targetBackend -PathType Leaf)) {
+              throw "目标目录中找不到 web_mixer.py：$targetRoot"
+          }
+          if (-not (Test-Path -LiteralPath $targetFrontend -PathType Container)) {
+              throw "目标目录中找不到 frontend 文件夹：$targetRoot"
+          }
+
+          $backupStamp = Get-Date -Format "yyyyMMdd_HHmmss"
+          $backupRoot = Join-Path $targetRoot "_webui_backup\$backupStamp"
+          New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
+
+          Copy-Item -LiteralPath $targetBackend -Destination (Join-Path $backupRoot "web_mixer.py") -Force
+          if (Test-Path -LiteralPath $targetDist -PathType Container) {
+              Copy-Item -LiteralPath $targetDist -Destination (Join-Path $backupRoot "dist") -Recurse -Force
+          }
+
+          $tempBackend = Join-Path $targetRoot "web_mixer.py.update_tmp"
+          $tempDist = Join-Path $targetFrontend "dist.update_tmp"
+
+          try {
+              Copy-Item -LiteralPath $sourceBackend -Destination $tempBackend -Force
+              if (Test-Path -LiteralPath $tempDist) {
+                  Remove-Item -LiteralPath $tempDist -Recurse -Force
+              }
+              Copy-Item -LiteralPath $sourceDist -Destination $tempDist -Recurse -Force
+
+              Move-Item -LiteralPath $tempBackend -Destination $targetBackend -Force
+              if (Test-Path -LiteralPath $targetDist) {
+                  Remove-Item -LiteralPath $targetDist -Recurse -Force
+              }
+              Move-Item -LiteralPath $tempDist -Destination $targetDist
+
+              Write-Host "WebUI 更新成功。" -ForegroundColor Green
+              Write-Host "备份位置：$backupRoot"
+              Write-Host "模型、Python/XPU 环境、配置和分离缓存均未被替换。"
+          }
+          catch {
+              if (Test-Path -LiteralPath $tempBackend) {
+                  Remove-Item -LiteralPath $tempBackend -Force -ErrorAction SilentlyContinue
+              }
+              if (Test-Path -LiteralPath $tempDist) {
+                  Remove-Item -LiteralPath $tempDist -Recurse -Force -ErrorAction SilentlyContinue
+              }
+              if (Test-Path -LiteralPath (Join-Path $backupRoot "web_mixer.py")) {
+                  Copy-Item -LiteralPath (Join-Path $backupRoot "web_mixer.py") -Destination $targetBackend -Force
+              }
+              $backupDist = Join-Path $backupRoot "dist"
+              if (Test-Path -LiteralPath $backupDist -PathType Container) {
+                  if (Test-Path -LiteralPath $targetDist) {
+                      Remove-Item -LiteralPath $targetDist -Recurse -Force
+                  }
+                  Copy-Item -LiteralPath $backupDist -Destination $targetDist -Recurse -Force
+              }
+              throw
+          }
+          '@
+          Set-Content -LiteralPath (Join-Path $packageRoot "install.ps1") -Value $installer -Encoding UTF8
+
+          $zipPath = Join-Path $env:RUNNER_TEMP "2TO5.1-OR-2TO7.1-WebUI-Hotfix.zip"
+          if (Test-Path -LiteralPath $zipPath) {
+            Remove-Item -LiteralPath $zipPath -Force
+          }
+          Compress-Archive -Path (Join-Path $packageRoot "*") -DestinationPath $zipPath -CompressionLevel Optimal
+          Write-Host "Patch archive: $zipPath"
+          Get-Item -LiteralPath $zipPath | Select-Object Name, Length
+
+      - name: Upload WebUI hotfix ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: 2TO5.1-OR-2TO7.1-WebUI-Hotfix
+          path: ${{ runner.temp }}/2TO5.1-OR-2TO7.1-WebUI-Hotfix.zip
+          if-no-files-found: error
+          retention-days: 30

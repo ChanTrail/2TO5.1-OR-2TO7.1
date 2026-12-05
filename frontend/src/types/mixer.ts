@@ -50,6 +50,68 @@ export interface ProcessingConfig {
   inputDir: string
   /** 输出目录 / Output directory */
   outputDir: string
+  /** Explicit consent for 3+ channel or unknown-channel audio tracks. */
+  confirm_multichannel?: boolean
+}
+
+/** 单个 PyTorch 计算后端的检测结果 / Status for one PyTorch compute backend *//** Input audio metadata returned by the preflight scan. */
+export interface AudioTrackMetadata {
+  name: string
+  channels: number | null
+  sample_rate: number | null
+  duration_seconds: number | null
+  channel_layout: string | null
+  error?: string | null
+}
+
+export interface AudioInputScan {
+  status: string
+  directory: string
+  total_files: number
+  mono_or_stereo_files: number
+  multichannel_files: AudioTrackMetadata[]
+  unknown_files: AudioTrackMetadata[]
+  tracks: AudioTrackMetadata[]
+}
+
+
+export interface ComputeBackendStatus {
+  /** 后端是否有可用设备 / Whether the backend has an available device */
+  available: boolean
+  /** 检测到的设备数量 / Number of detected devices */
+  device_count: number
+  /** 首个设备名称 / Name of the first device */
+  device_name: string | null
+  /** 初始化或检测错误 / Initialization or detection error */
+  error: string | null
+}
+
+/** 当前 Python/PyTorch 运行环境的计算设备 / Compute devices in the active Python/PyTorch runtime */
+export interface ComputeDevicesResponse {
+  /** PyTorch 版本 / PyTorch version */
+  pytorch_version: string
+  /** PyTorch 编译时 CUDA 版本 / CUDA build version */
+  cuda_build_version: string | null
+  /** 当前 PyTorch 是否包含 torch.xpu 接口 / Whether this PyTorch build exposes torch.xpu */
+  has_xpu_api: boolean
+  /** NVIDIA CUDA 状态 / NVIDIA CUDA status */
+  cuda: ComputeBackendStatus
+  /** Intel XPU 状态 / Intel XPU status */
+  xpu: ComputeBackendStatus
+  /** Apple MPS 状态 / Apple MPS status */
+  mps: ComputeBackendStatus
+  /** 与推理器相同优先级选出的设备 / Device selected using the inference backend priority */
+  selected_device: {
+    type: "cuda" | "xpu" | "mps" | "cpu" | string
+    name: string
+  }
+  /** 首选加速设备的轻量张量自检结果；CPU 回退时为 null / Minimal tensor smoke-test result; null for CPU fallback */
+  device_test: {
+    passed: boolean | null
+    error: string | null
+  }
+  /** 自动选择顺序 / Automatic device-selection order */
+  selection_order: string[]
 }
 
 /** 处理状态响应 / Processing-status response */
@@ -64,6 +126,10 @@ export interface ProcessingStatusResponse {
   error: string
   /** 失败文件列表 / Failed file list */
   failed_files: string[]
+  /** 推理子进程实际报告的设备 / Device reported by the inference subprocess */
+  runtime_device?: string
+  runtime_device_type?: string
+  performance_summary?: string
 }
 
 /** 声道路由源 / Channel routing source */
@@ -149,6 +215,11 @@ export interface MixerStatusResponse {
   source_names: string[]
   /** 模型类型 / Model type */
   model_type: string
+  /** 推理子进程实际报告的设备 / Device reported by the inference subprocess */
+  runtime_device?: string
+  runtime_device_type?: string
+  performance_summary?: string
+  audio_input_scan?: AudioInputScan | null
   /** 是否全部导出 / Whether all files exported */
   all_exported: boolean
 }
@@ -173,6 +244,7 @@ export interface ChannelConfigResponse {
 export interface ApiStatusResponse {
   /** 状态 / Response status */
   status?: string
+  scan?: AudioInputScan
   /** 错误 / Error message */
   error?: string
   /** 应用数量 / Number of files updated */

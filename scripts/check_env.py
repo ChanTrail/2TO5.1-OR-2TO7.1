@@ -2,8 +2,8 @@
 """
 Conda 开发环境验证脚本 / Conda development environment validation script
 
-该脚本检查 Python 版本、核心依赖、FFmpeg、CUDA 可用性以及项目关键文件。
-This script checks the Python version, core dependencies, FFmpeg, CUDA availability,
+该脚本检查 Python 版本、核心依赖、FFmpeg、CUDA/XPU 后端以及项目关键文件。
+This script checks the Python version, core dependencies, CUDA/XPU backends, FFmpeg,
 and required project files.
 """
 
@@ -44,8 +44,8 @@ CORE_MODULES: Dict[str, str] = {
     "safetensors": "safetensors",
 }
 
-# SageAttention 依赖 CUDA 生态；CPU-only 环境即使缺少它也可回退到普通注意力实现。
-# SageAttention depends on the CUDA ecosystem; CPU-only environments can fall back to regular attention without it.
+# SageAttention 是可选的 CUDA 优化；XPU 与 CPU 可使用 PyTorch 原生 SDPA。
+# SageAttention is an optional CUDA optimization; XPU and CPU use PyTorch native SDPA.
 OPTIONAL_MODULES: Dict[str, str] = {
     "sageattention": "SageAttention",
 }
@@ -53,8 +53,8 @@ OPTIONAL_MODULES: Dict[str, str] = {
 REQUIRED_PROJECT_FILES: Tuple[str, ...] = (
     "main.py",
     "web_mixer.py",
-    "requirements.txt",
-    "environment.yml",
+    "requirements-xpu.txt",
+    "environment-xpu.yml",
     "models.yaml",
     "frontend/package.json",
     "frontend/src/main.ts",
@@ -94,7 +94,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--strict-cuda",
         action="store_true",
-        help="要求 CUDA 必须可用 / Require CUDA to be available",
+        help="要求 NVIDIA CUDA 设备必须可用 / Require an NVIDIA CUDA device",
+    )
+    parser.add_argument(
+        "--require-xpu-build",
+        action="store_true",
+        help="要求 PyTorch 必须为 2.8.0+xpu / Require the PyTorch 2.8.0+xpu build",
+    )
+    parser.add_argument(
+        "--require-xpu-device",
+        action="store_true",
+        help="要求 Intel XPU 设备可用并执行张量测试 / Require an available Intel XPU device and run a tensor test",
     )
     parser.add_argument(
         "--repo-root",
@@ -167,6 +177,8 @@ def find_ffmpeg(repo_root: Path) -> str | None:
         str | None: FFmpeg 路径；未找到时为 None / FFmpeg path, or None when missing.
     """
     candidates = [
+        repo_root / ".conda-xpu" / "Library" / "bin" / "ffmpeg.exe",
+        repo_root / ".conda-xpu" / "bin" / "ffmpeg",
         repo_root / ".conda" / "Library" / "bin" / "ffmpeg.exe",
         repo_root / ".conda" / "bin" / "ffmpeg",
     ]
@@ -239,10 +251,10 @@ def check_cuda(strict_cuda: bool) -> Tuple[List[str], List[str], List[str]]:
 
     infos.append(f"PyTorch {torch.__version__}")
     cuda_build = getattr(torch.version, "cuda", None)
-    infos.append(f"PyTorch CUDA 构建版本 / CUDA build version: {cuda_build or 'CPU-only'}")
+    infos.append(f"PyTorch CUDA 构建版本 / CUDA build version: {cuda_build or 'not included'}")
 
     if not torch.cuda.is_available():
-        message = "CUDA 不可用；将只能使用 CPU 模式 / CUDA is unavailable; CPU mode only"
+        message = "未检测到 NVIDIA CUDA 设备；继续检查其他计算后端 / No NVIDIA CUDA device detected; checking other compute backends"
         if strict_cuda:
             errors.append(message)
         else:
@@ -257,6 +269,73 @@ def check_cuda(strict_cuda: bool) -> Tuple[List[str], List[str], List[str]]:
         infos.append(f"CUDA 最小张量测试通过 / Minimal CUDA tensor test passed: {int(test_tensor.item())}")
     except Exception as exc:  # noqa: BLE001 - CUDA 执行错误需要完整呈现 / CUDA execution errors need details
         errors.append(f"CUDA 张量测试失败 / CUDA tensor test failed: {exc}")
+
+    return infos, warnings, errors
+
+
+def check_xpu(
+    require_xpu_build: bool,
+    require_xpu_device: bool,
+) -> Tuple[List[str], List[str], List[str]]:
+    """
+    检查 PyTorch Intel XPU 构建，并在有硬件时执行最小张量运算。
+    Validate the PyTorch Intel XPU build and run a minimal tensor operation when hardware is available.
+    """
+    infos: List[str] = []
+    warnings: List[str] = []
+    errors: List[str] = []
+
+    try:
+        import torch
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"PyTorch 导入失败 / PyTorch import failed: {exc}")
+        return infos, warnings, errors
+
+    version = str(torch.__version__)
+    infos.append(f"PyTorch build / PyTorch 构建: {version}")
+    if require_xpu_build and version != "2.8.0+xpu":
+        errors.append(
+            "便携包必须使用 PyTorch 2.8.0+xpu；实际为 "
+            f"{version} / Portable package requires PyTorch 2.8.0+xpu; found {version}"
+        )
+
+    backend = getattr(torch, "xpu", None)
+    if backend is None:
+        message = "当前 PyTorch 不包含 torch.xpu 接口 / This PyTorch build has no torch.xpu API"
+        (errors if (require_xpu_build or require_xpu_device) else warnings).append(message)
+        return infos, warnings, errors
+
+    try:
+        available = bool(backend.is_available())
+    except Exception as exc:  # noqa: BLE001
+        message = f"Intel XPU 初始化检查失败 / Intel XPU availability check failed: {exc}"
+        (errors if require_xpu_device else warnings).append(message)
+        return infos, warnings, errors
+
+    if not available:
+        if torch.cuda.is_available():
+            infos.append("Intel XPU 不可用；当前可使用 NVIDIA CUDA / Intel XPU unavailable; NVIDIA CUDA is available")
+        else:
+            message = (
+                "未检测到可用的 Intel XPU 设备；程序将回退到 CPU / "
+                "No usable Intel XPU device detected; the application will fall back to CPU"
+            )
+            (errors if require_xpu_device else warnings).append(message)
+        if require_xpu_device and not errors:
+            errors.append("需要可用的 Intel XPU 设备 / An available Intel XPU device is required")
+        return infos, warnings, errors
+
+    try:
+        device_name = backend.get_device_name(0)
+        test_tensor = torch.ones((1,), device="xpu")
+        backend.synchronize()
+        result_value = int(test_tensor.item())
+        if result_value != 1:
+            raise RuntimeError(f"Unexpected XPU tensor result: {result_value}")
+        infos.append(f"Intel XPU device / Intel XPU 设备: {device_name}")
+        infos.append("Intel XPU 张量测试通过 / Intel XPU tensor smoke test passed")
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"Intel XPU 张量测试失败 / Intel XPU tensor test failed: {exc}")
 
     return infos, warnings, errors
 
@@ -323,6 +402,14 @@ def main() -> int:
     infos.extend(cuda_infos)
     warnings.extend(cuda_warnings)
     errors.extend(cuda_errors)
+
+    xpu_infos, xpu_warnings, xpu_errors = check_xpu(
+        require_xpu_build=args.require_xpu_build,
+        require_xpu_device=args.require_xpu_device,
+    )
+    infos.extend(xpu_infos)
+    warnings.extend(xpu_warnings)
+    errors.extend(xpu_errors)
 
     file_errors, file_warnings = check_project_files(repo_root)
     errors.extend(file_errors)

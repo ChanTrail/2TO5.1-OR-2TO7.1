@@ -29,6 +29,7 @@ sys.path.append(current_dir)
 
 # 以下本地 utils 导入必须位于 sys.path 调整后，因此保留有意的 E402。
 # The local utils imports must stay after the sys.path adjustment, so E402 is intentional.
+from utils.device import get_device_name, resolve_device  # noqa: E402
 from utils.audio_utils import denormalize_audio, draw_spectrogram, normalize_audio  # noqa: E402
 from utils.model_utils import (  # noqa: E402
     apply_tta,
@@ -80,39 +81,53 @@ def run_folder(model, args, config, device, verbose: bool = False):  # noqa: C90
         detailed_pbar = True
 
     for path in mixture_paths:
+        track_started = time.perf_counter()
         print(f"Processing track: {path}")
+        decode_started = time.perf_counter()
         try:
             mix, sr = librosa.load(path, sr=sample_rate, mono=False)
         except Exception as e:
             print(f"Cannot read track: {format(path)}")
             print(f"Error message: {str(e)}")
             continue
+        decode_seconds = time.perf_counter() - decode_started
+        source_channels = 1 if len(mix.shape) == 1 else int(mix.shape[0])
+        source_samples = int(mix.shape[-1])
+        duration_seconds = source_samples / float(sr) if sr else 0.0
+        print(f"Audio metadata: channels={source_channels}, sample_rate={sr}, duration={duration_seconds:.2f}s")
 
-        # If mono audio we must adjust it depending on model
+        preprocess_started = time.perf_counter()
         if len(mix.shape) == 1:
             mix = np.expand_dims(mix, axis=0)
-            if "num_channels" in config.audio:
-                if config.audio["num_channels"] == 2:
-                    print("Convert mono track to stereo...")
-                    mix = np.concatenate([mix, mix], axis=0)
+            if "num_channels" in config.audio and config.audio["num_channels"] == 2:
+                print("Convert mono track to stereo...")
+                mix = np.concatenate([mix, mix], axis=0)
         elif len(mix.shape) == 2 and mix.shape[0] == 2:
-            # Bandit v2 等配置没有 model 段；只有显式声明 stereo=false 的模型才需要压成 mono。
-            # Configs such as Bandit v2 have no model section; only models explicitly
-            # declaring stereo=false need stereo-to-mono conversion.
             model_config = getattr(config, "model", {})
             if "stereo" in model_config and not model_config["stereo"]:
                 print("Converted stereo to mono to match config requirements")
                 mix = np.mean(mix, axis=0, keepdims=True)
-
         mix_orig = mix.copy()
-        if "normalize" in config.inference:
-            if config.inference["normalize"] is True:
-                mix, norm_params = normalize_audio(mix)
+        if "normalize" in config.inference and config.inference["normalize"] is True:
+            mix, norm_params = normalize_audio(mix)
+        preprocess_seconds = time.perf_counter() - preprocess_started
 
+        inference_started = time.perf_counter()
         waveforms_orig = demix(config, model, mix, device, model_type=args.model_type, pbar=detailed_pbar)
+        if device.type == "xpu":
+            torch.xpu.synchronize(device)
+        elif device.type == "cuda":
+            torch.cuda.synchronize(device)
+        inference_seconds = time.perf_counter() - inference_started
 
+        tta_started = time.perf_counter()
         if args.use_tta:
             waveforms_orig = apply_tta(config, model, mix, waveforms_orig, device, args.model_type)
+            if device.type == "xpu":
+                torch.xpu.synchronize(device)
+            elif device.type == "cuda":
+                torch.cuda.synchronize(device)
+        tta_seconds = time.perf_counter() - tta_started
 
         if args.extract_instrumental:
             instr = "vocals" if "vocals" in instruments else instruments[0]
@@ -121,43 +136,50 @@ def run_folder(model, args, config, device, verbose: bool = False):  # noqa: C90
                 instruments.append("instrumental")
 
         file_name = os.path.splitext(os.path.basename(path))[0]
-
         output_dir = os.path.join(args.store_dir, file_name)
         os.makedirs(output_dir, exist_ok=True)
-
+        export_started = time.perf_counter()
         for instr in instruments:
             estimates = waveforms_orig[instr]
-            if "normalize" in config.inference:
-                if config.inference["normalize"] is True:
-                    estimates = denormalize_audio(estimates, norm_params)
-
+            if "normalize" in config.inference and config.inference["normalize"] is True:
+                estimates = denormalize_audio(estimates, norm_params)
             codec = "flac" if getattr(args, "flac_file", False) else "wav"
             subtype = "PCM_16" if args.flac_file and args.pcm_type == "PCM_16" else "FLOAT"
-
             output_path = os.path.join(output_dir, f"{instr}.{codec}")
             sf.write(output_path, estimates.T, sr, subtype=subtype)
             if args.draw_spectro > 0:
                 output_img_path = os.path.join(output_dir, f"{instr}.jpg")
                 draw_spectrogram(estimates.T, sr, args.draw_spectro, output_img_path)
+        export_seconds = time.perf_counter() - export_started
+        total_seconds = time.perf_counter() - track_started
+        realtime_factor = total_seconds / duration_seconds if duration_seconds > 0 else 0.0
+        print(
+            "[PERF] "
+            f"file={os.path.basename(path)} channels={source_channels} duration_s={duration_seconds:.2f} "
+            f"decode_s={decode_seconds:.2f} preprocess_s={preprocess_seconds:.2f} "
+            f"inference_s={inference_seconds:.2f} tta_s={tta_seconds:.2f} export_s={export_seconds:.2f} "
+            f"total_s={total_seconds:.2f} realtime_factor={realtime_factor:.3f}x device={device}"
+        )
 
     print(f"Elapsed time: {time.time() - start_time:.2f} seconds.")
 
 
 def proc_folder(dict_args):
     args = parse_args_inference(dict_args)
-    device = "cpu"
-    if args.force_cpu:
-        device = "cpu"
-    elif torch.cuda.is_available():
-        print("CUDA is available, use --force_cpu to disable it.")
-        device = f"cuda:{args.device_ids[0]}" if isinstance(args.device_ids, list) else f"cuda:{args.device_ids}"
-    elif torch.backends.mps.is_available():
-        device = "mps"
+    device = resolve_device(
+        force_cpu=args.force_cpu,
+        device_ids=args.device_ids,
+    )
 
-    print("Using device: ", device)
+    print(f"Using device: {device} ({get_device_name(device)})")
+    if os.environ.get("SURROUND_REQUIRE_ACCELERATOR") == "1" and device.type not in ("cuda", "xpu", "mps"):
+        raise RuntimeError("GPU 模式未检测到可用加速设备；为避免静默回退 CPU 导致长时间运行，本次任务已停止。")
 
     model_load_start_time = time.time()
-    torch.backends.cudnn.benchmark = True
+
+    # cuDNN benchmark is CUDA-specific; do not enable it for Intel XPU.
+    if device.type == "cuda":
+        torch.backends.cudnn.benchmark = True
 
     model, config = get_model_from_config(args.model_type, args.config_path)
 
@@ -170,8 +192,14 @@ def proc_folder(dict_args):
 
     print("Instruments: {}".format(config.training.instruments))
 
-    # in case multiple CUDA GPUs are used and --device_ids arg is passed
-    if isinstance(args.device_ids, list) and len(args.device_ids) > 1 and not args.force_cpu:
+    # DataParallel is retained for multi-CUDA inference only.
+    # Intel XPU currently uses a single-device inference path.
+    if (
+        device.type == "cuda"
+        and isinstance(args.device_ids, list)
+        and len(args.device_ids) > 1
+        and not args.force_cpu
+    ):
         model = nn.DataParallel(model, device_ids=args.device_ids)
 
     model = model.to(device)

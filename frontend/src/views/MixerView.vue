@@ -381,6 +381,16 @@ onMounted(async () => {
         @back="handleBackToSetup"
       />
 
+      <Card class="bg-card/75">
+        <CardContent class="flex flex-wrap items-center justify-between gap-2 p-3">
+          <div>
+            <p class="text-xs text-muted-foreground">音频分离阶段实际使用的计算设备</p>
+            <p class="text-sm font-semibold" :class="mixer.runtimeDeviceType.value === 'xpu' ? 'text-emerald-500' : ''">{{ mixer.runtimeDevice.value }}</p>
+          </div>
+          <span v-if="mixer.runtimeDeviceType.value === 'xpu'" class="rounded-full bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold text-emerald-600">Intel XPU 已确认</span>
+        </CardContent>
+      </Card>
+
       <Transition name="fade-slide">
         <AudioFilesPanel
           v-if="mixer.hasMultipleFiles.value"

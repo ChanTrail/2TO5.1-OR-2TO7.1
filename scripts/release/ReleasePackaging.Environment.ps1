@@ -14,9 +14,8 @@ function New-ReleaseRequirementsFile {
         生成 Release 构建使用的依赖文件 / Generate the dependency file used for Release builds.
 
     .DESCRIPTION
-        将面向中国网络的镜像地址替换为官方源；GitHub Actions 位于海外网络时官方源通常更稳定。
-        Replace China-oriented mirror URLs with official indexes; official indexes are usually
-        more stable from GitHub Actions runners outside China.
+        将通用 PyPI 镜像地址替换为官方源；保留 PyTorch Intel XPU 官方索引。
+        Replace the generic PyPI mirror with the official index while preserving the official PyTorch Intel XPU index.
 
     Params：
         [string] $SourceRequirements - 原始 requirements.txt 路径 / Path to the original requirements.txt.
@@ -39,10 +38,6 @@ function New-ReleaseRequirementsFile {
         "https://pypi.org/simple"
     )
     $requirementsText = $requirementsText.Replace(
-        "https://mirror.nju.edu.cn/pytorch/whl/cu129",
-        "https://download.pytorch.org/whl/cu129"
-    )
-    $requirementsText = $requirementsText.Replace(
         "https://hf-mirror.com",
         "https://huggingface.co"
     )
@@ -52,18 +47,8 @@ function New-ReleaseRequirementsFile {
         "# 通用 Python 包优先使用清华镜像 / General Python packages prefer the Tsinghua mirror",
         "# Release 构建使用官方 PyPI 源 / Release builds use the official PyPI index"
     )
-    $requirementsText = $requirementsText.Replace(
-        "# CUDA 12.9 PyTorch 轮子优先使用南京大学镜像，官方源作为备份。",
-        "# Release 构建使用官方 PyTorch CUDA 12.9 索引。"
-    )
-    $requirementsText = $requirementsText.Replace(
-        "# CUDA 12.9 PyTorch wheels prefer the Nanjing University mirror, with the official index as fallback.",
-        "# Release builds use the official PyTorch CUDA 12.9 index."
-    )
-
-    # 南京大学 PyTorch 镜像替换为官方源后可能与原有官方行重复；去重以避免 pip 重复索引警告。
-    # Replacing the Nanjing PyTorch mirror with the official index can duplicate the existing
-    # official line; deduplicate index lines to avoid repeated-index warnings from pip.
+    # 对重复的 pip 索引行去重，避免同一索引重复出现。
+    # Deduplicate repeated pip index lines to avoid duplicate index entries.
     $seenIndexLines = @{}
     $releaseLines = New-Object System.Collections.Generic.List[string]
     foreach ($line in ($requirementsText -split "`r?`n")) {
@@ -82,15 +67,15 @@ function New-ReleaseRequirementsFile {
     [System.IO.File]::WriteAllText($DestinationRequirements, $requirementsText, $utf8NoBom)
 }
 
-function Install-PortablePythonEnvironment {
+function Install-PortableXpuPythonEnvironment {
     <#
     .SYNOPSIS
-        在便携包内创建完整 CUDA Python 环境 / Create the complete CUDA Python environment inside the package.
+        在便携包内创建完整 Intel XPU Python 环境 / Create the complete Intel XPU Python environment inside the package.
 
     .DESCRIPTION
-        使用 Conda 创建 .conda 前缀环境，再用 pip 安装 CUDA 12.9 PyTorch 与全部运行时依赖。
-        Use Conda to create the .conda prefix environment, then install CUDA 12.9 PyTorch
-        and all runtime dependencies with pip.
+        使用 environment-xpu.yml 创建 .conda-xpu 前缀环境，再安装 PyTorch 2.8.0+xpu 与全部运行时依赖。
+        Create the .conda-xpu prefix environment from environment-xpu.yml, then install the pinned
+        PyTorch 2.8.0+xpu runtime and all project dependencies.
 
     Params：
         [string] $CondaExe - Conda 可执行文件路径 / Path to the Conda executable.
@@ -111,17 +96,24 @@ function Install-PortablePythonEnvironment {
         [string]$WorkRoot
     )
 
-    $environmentFile = Join-Path $PackageRoot "environment.yml"
-    $requirementsFile = Join-Path $PackageRoot "requirements.txt"
-    $releaseRequirements = Join-Path $WorkRoot "requirements-release.txt"
-    $envPrefix = Join-Path $PackageRoot ".conda"
+    $environmentFile = Join-Path $PackageRoot "environment-xpu.yml"
+    $requirementsFile = Join-Path $PackageRoot "requirements-xpu.txt"
+    $releaseRequirements = Join-Path $WorkRoot "requirements-xpu-release.txt"
+    $envPrefix = Join-Path $PackageRoot ".conda-xpu"
+
+    if (-not (Test-Path $environmentFile)) {
+        throw "缺少 Intel XPU Conda 环境定义 / Missing Intel XPU Conda environment definition: $environmentFile"
+    }
+    if (-not (Test-Path $requirementsFile)) {
+        throw "缺少 Intel XPU 依赖文件 / Missing Intel XPU requirements file: $requirementsFile"
+    }
 
     New-ReleaseRequirementsFile -SourceRequirements $requirementsFile -DestinationRequirements $releaseRequirements
 
     Invoke-NativeCommand `
         -FilePath $CondaExe `
         -Arguments @("env", "create", "--prefix", $envPrefix, "--file", $environmentFile, "--yes") `
-        -FailureMessage "便携 Conda 环境创建失败 / Portable Conda environment creation failed"
+        -FailureMessage "Intel XPU 便携 Conda 环境创建失败 / Intel XPU portable Conda environment creation failed"
 
     $pythonExe = Join-Path $envPrefix "python.exe"
     if (-not (Test-Path $pythonExe)) {
@@ -142,10 +134,24 @@ function Install-PortablePythonEnvironment {
             "--timeout", "120",
             "-r", $releaseRequirements
         ) `
-        -FailureMessage "便携环境 Python 依赖安装失败 / Portable environment Python dependency installation failed"
+        -FailureMessage "Intel XPU Python 依赖安装失败 / Intel XPU Python dependency installation failed"
+
+    # Hosted runners do not expose the target Intel GPU; check the wheel build and API here.
+    $xpuBuildCheck = 'import torch; expected = "2.8.0+xpu"; actual = str(torch.__version__); print("PyTorch:", actual); assert actual == expected, "Expected " + expected + ", got " + actual; assert hasattr(torch, "xpu"), "torch.xpu API is missing"; print("Intel XPU backend API: present")'
+    $originalPath = $env:PATH
+    try {
+        $env:PATH = "$envPrefix;$envPrefix\Library\bin;$envPrefix\Scripts;$env:PATH"
+        Invoke-NativeCommand `
+            -FilePath $pythonExe `
+            -Arguments @("-X", "utf8", "-c", $xpuBuildCheck) `
+            -FailureMessage "便携包未安装预期的 PyTorch 2.8.0+xpu / Portable package did not install the expected PyTorch 2.8.0+xpu build"
+    }
+    finally {
+        $env:PATH = $originalPath
+    }
 
     # 清理 conda 包缓存；缓存不属于便携环境，删除后可降低磁盘峰值占用。
-    # Clean conda package caches; they are not part of the portable environment and deleting them lowers peak disk usage.
+    # Clean conda package caches; caches are not part of the portable environment.
     & $CondaExe clean --all --yes | Out-Host
 }
 
@@ -170,7 +176,7 @@ function Remove-PackagingArtifacts {
         [string]$PackageRoot
     )
 
-    $envPrefix = Join-Path $PackageRoot ".conda"
+    $envPrefix = Join-Path $PackageRoot ".conda-xpu"
     $torchLib = Join-Path $envPrefix "Lib/site-packages/torch/lib"
     if (Test-Path $torchLib) {
         Get-ChildItem -LiteralPath $torchLib -Filter "*.lib" -File -ErrorAction SilentlyContinue |

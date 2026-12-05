@@ -38,7 +38,7 @@ class ModelWrapper(nn.Module):
 
     def forward(self, wav, **kwargs):
         if self.scaling:
-            with autocast(device_type="cuda", enabled=False):
+            with autocast(device_type=wav.device.type, enabled=False):
                 wav_stft = self.stft(wav)
                 scale = wav_stft.abs().square().clip(1e-15)
                 scale = (
@@ -48,12 +48,12 @@ class ModelWrapper(nn.Module):
                 )
                 wav = wav / scale.squeeze(1)
 
-        with autocast(device_type="cuda", enabled=False):
+        with autocast(device_type=wav.device.type, enabled=False):
             x = self.stft(wav)[..., : wav.shape[-1] // self.hop_length]
 
         est_stft = self.model(x, **kwargs)
 
-        with autocast(device_type="cuda", enabled=False):
+        with autocast(device_type=wav.device.type, enabled=False):
             est = self.istft(est_stft, wav.shape[-1])  # [B, N, M, T]
 
         if self.scaling:

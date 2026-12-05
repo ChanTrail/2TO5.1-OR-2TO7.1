@@ -3,12 +3,12 @@
 [简体中文](README.md) | [English](README.en.md)
 
 <p align="center">
-  <strong>Web GUI Version v4.0.0</strong><br>
+  <strong>Web GUI Version v4.1.0</strong><br>
   <em>Convert ordinary stereo audio into an immersive surround-sound experience</em>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-4.0.0-blue.svg" alt="Version">
+  <img src="https://img.shields.io/badge/version-4.1.0-blue.svg" alt="Version">
   <img src="https://img.shields.io/badge/python-3.12-green.svg" alt="Python">
   <img src="https://img.shields.io/badge/license-GPL--3.0-orange.svg" alt="License">
   <img src="https://img.shields.io/badge/platform-Windows-lightgrey.svg" alt="Platform">
@@ -55,8 +55,8 @@ The tool supports two families of deep-learning separation models: **BS-RoFormer
 
 ### 🚀 High Performance
 
-- **GPU acceleration**: CUDA support (3GB+ VRAM recommended)
-- **CPU mode**: works without an NVIDIA GPU
+- **GPU acceleration**: NVIDIA CUDA and Intel Arc / Core Ultra XPU support
+- **CPU mode**: works when no compatible CUDA or Intel XPU device is available
 - **High-quality output**: lossless FLAC format
 
 ## 💻 System Requirements
@@ -67,22 +67,22 @@ The tool supports two families of deep-learning separation models: **BS-RoFormer
 | Python           | 3.12             | 3.12 (installed automatically by Conda) |
 | Node.js          | 20               | 24 LTS (for building the Vue frontend) |
 | pnpm             | 12               | 12.23.x (frontend package manager)  |
-| GPU              | -                | NVIDIA GPU (≥3GB VRAM)              |
+| GPU              | -                | NVIDIA CUDA GPU or Intel Arc / Core Ultra XPU |
 | Memory           | 8GB              | 16GB+                               |
 | Disk space       | 15GB             | 25GB+                               |
 
 > **Note**: the current Windows Triton wheel is built for `cp312`, so the development environment is pinned to **Python 3.12**.
 >
-> **Portable package note**: the Release portable package already contains Python, FFmpeg, CUDA PyTorch, frontend build output, and all model weights. Regular users do not need to install Python, Node.js, pnpm, or Conda. The Python/Node.js/pnpm requirements in the table apply only to running from source and development.
+> **Portable package note**: the Release portable package already contains Python, FFmpeg, Intel XPU PyTorch, frontend build output, and all model weights. Regular users do not need to install Python, Node.js, pnpm, or Conda. The Python/Node.js/pnpm requirements in the table apply only to running from source and development.
 
 ## 📦 Release Portable Package (recommended for regular users)
 
-[GitHub Releases](https://github.com/ChanTrail/2TO5.1-OR-2TO7.1/releases) provides an extraction-ready Windows x64 portable package containing the CUDA 12.9 PyTorch runtime, FFmpeg, Vue frontend build output, and all six model weights:
+[GitHub Releases](https://github.com/dfdfsdf-hub/2TO5.1-OR-2TO7.1/releases) provides an extraction-ready Windows x64 portable package containing the PyTorch 2.8.0+xpu runtime, FFmpeg, Vue frontend build output, and all six model weights:
 
 1. Download all `2TO5.1-OR-2TO7.1-v*-windows-x64-portable.7z.*` volumes from the latest release; the `*.sha256` file can be used to verify integrity.
 2. Place all volumes in the same directory and extract `.7z.001` with 7-Zip; the remaining volumes are read automatically.
 3. Extract to a short path (for example `D:\2TO5.1-OR-2TO7.1`), then run `start.bat` directly.
-4. Install an NVIDIA driver supporting CUDA 12.9 for GPU processing; CPU mode remains available without a compatible GPU.
+4. Install a supported current Intel graphics driver for Intel Arc / Core Ultra GPU processing; the application falls back to CPU when XPU is unavailable.
 
 > ⚠️ The portable package contains the SFC-LoCoformer weight, which uses the **non-commercial CC BY-NC-SA 4.0 license**. Check every model license before publishing processed results or redistributing weights.
 
@@ -153,6 +153,18 @@ python -m pip install -r requirements-dev.txt
 # Validate the environment
 python -X utf8 scripts/check_env.py
 ```
+
+### Intel XPU development environment (Intel Arc / Core Ultra)
+
+```powershell
+$env:PYTHONUTF8 = "1"
+conda env create --prefix .\.conda-xpu --file .\environment-xpu.yml --yes
+& ".\.conda-xpu\python.exe" -m pip install -r .\requirements-xpu.txt
+$env:PATH = "$PWD\.conda-xpu;$PWD\.conda-xpu\Library\bin;$PWD\.conda-xpu\Scripts;$env:PATH"
+& ".\.conda-xpu\python.exe" -X utf8 .\scripts\check_env.py --require-xpu-device
+```
+
+`start.bat` prefers `.conda-xpu`, so launch the application directly after creating and validating this environment.
 
 ### Runtime-only installation
 
@@ -265,7 +277,7 @@ conda activate "$PWD\.conda"
 python -X utf8 main.py
 ```
 
-`start.bat` prefers the project-local `.conda` environment, automatically adds the Conda FFmpeg directory to `PATH`, and runs `pnpm build` when the frontend bundle is missing. It also remains compatible with the legacy bundled `Python/` directory used by portable packages.
+`start.bat` prefers `.conda-xpu`, then the project-local `.conda` environment, and adds the selected environment's FFmpeg directory to `PATH`, and runs `pnpm build` when the frontend bundle is missing. It also remains compatible with the legacy bundled `Python/` directory used by portable packages.
 
 ### Workflow
 
@@ -289,8 +301,14 @@ python -X utf8 scripts/check_syntax.py
 REM Validate the environment
 python -X utf8 scripts/check_env.py
 
-REM Require CUDA to be available
+REM Require NVIDIA CUDA to be available
 python -X utf8 scripts/check_env.py --strict-cuda
+
+REM Require the Intel XPU wheel build
+python -X utf8 scripts/check_env.py --require-xpu-build
+
+REM Require and test an Intel XPU device on Intel GPU hardware
+python -X utf8 scripts/check_env.py --require-xpu-device
 ```
 
 Frontend type checking and production build:
@@ -305,7 +323,7 @@ Temporary validation scripts may be placed in the root-level `test/` directory w
 
 ### Release Packaging (maintainers)
 
-The official packaging chain is **all master CI syntax checks pass → dispatch `.github/workflows/release-windows.yml` → build and update the Release matching the version in `main.py`**. Publishing a GitHub Release also runs the same CI first and dispatches the same packaging workflow after success. You can additionally dispatch it manually with a `vX.Y.Z` tag and an optional source SHA. The workflow verifies that the tag matches the version in `main.py`, then builds the portable package on `windows-2022` and uploads all 7z volumes plus the SHA256 checksum file; a newer build for the same version overwrites older assets.
+The Intel XPU portable package is built by `.github/workflows/release-windows.yml` on `windows-2022`. It creates the `.conda-xpu` environment from `environment-xpu.yml` and `requirements-xpu.txt`, then requires the packaged PyTorch build to be exactly `2.8.0+xpu`. To build v4.1.0, manually run the workflow on branch `feature/intel-xpu`, enter the `v4.1.0` tag, and leave `release_sha` blank to use the selected branch commit. The workflow creates or updates the Release and uploads all 7z volumes plus the SHA256 checksum file. GitHub-hosted runners do not have the Intel Arc hardware from the target PC, so the real XPU tensor test must be completed on the target computer.
 
 Debug the packaging flow locally without installing the environment, downloading models, or compressing:
 
@@ -324,8 +342,10 @@ A complete local build requires Conda, 7-Zip, Node.js/pnpm, a stable network, an
 ├── main.py                    # Main application entry point
 ├── web_mixer.py               # Web GUI server
 ├── models.yaml                # Model registry (YAML)
-├── environment.yml            # Base Conda environment definition
-├── requirements.txt           # Runtime Python dependencies
+├── environment.yml            # CUDA development environment definition
+├── requirements.txt           # CUDA development dependencies
+├── environment-xpu.yml        # Intel XPU environment definition
+├── requirements-xpu.txt      # Intel XPU runtime dependencies
 ├── requirements-dev.txt       # Development, test, and lint dependencies
 ├── pyproject.toml             # Black/isort/pytest configuration
 ├── envInstall.bat             # One-click Conda environment setup entry
@@ -470,19 +490,19 @@ The current Windows Triton wheel filename contains `cp312`, meaning it is compat
 <details>
 <summary><strong>Q: What should I do when GPU mode fails?</strong></summary>
 
-Check the following:
+Check the backend you are using:
 
-1. The NVIDIA graphics driver is installed;
-2. The GPU has at least 3GB VRAM;
-3. `python -X utf8 scripts/check_env.py --strict-cuda` passes;
-4. If the problem persists, switch to CPU mode.
+1. NVIDIA CUDA: confirm the NVIDIA driver is working; Intel XPU: install a supported Intel Arc / Core Ultra graphics driver;
+2. The Intel XPU portable build should report PyTorch `2.8.0+xpu`; verify it with `python -X utf8 scripts/check_env.py --require-xpu-build`;
+3. For NVIDIA CUDA, use `--strict-cuda`; for Intel XPU, use `--require-xpu-device` to run an actual device tensor test;
+4. Memory requirements depend on the selected model and configuration. If problems persist, compare against CPU mode.
 
 </details>
 
 <details>
 <summary><strong>Q: What if FFmpeg cannot be found?</strong></summary>
 
-Install the Conda environment through `envInstall.bat` or `environment.yml`. `start.bat` automatically adds `.conda\Library\bin` to `PATH`.
+Install the CUDA development environment through `envInstall.bat` or `environment.yml`; use `environment-xpu.yml` and `requirements-xpu.txt` for Intel XPU. `start.bat` adds the selected environment's `Library\bin` directory to `PATH`.
 
 </details>
 
@@ -527,7 +547,8 @@ This is standard multichannel practice, not a defect. Dry-copying the same mono 
 
 ### Deep learning
 
-- **PyTorch 2.8.0+cu129** - Deep-learning framework
+- **PyTorch 2.8.0+cu129** - deep-learning framework for the CUDA development environment
+- **PyTorch 2.8.0+xpu** - deep-learning framework for Intel XPU and the v4.1.0 XPU portable package
 - **TorchAudio** - Audio processing
 - **Einops** - Tensor dimension rearrangement
 - **BS-RoFormer** - Music source separation model
@@ -537,7 +558,8 @@ See the complete dependency lists in:
 
 - `requirements.txt`: runtime dependencies
 - `requirements-dev.txt`: development dependencies
-- `environment.yml`: base Conda environment
+- `environment.yml` / `requirements.txt`: CUDA development environment
+- `environment-xpu.yml` / `requirements-xpu.txt`: Intel XPU environment
 
 ## 📄 License
 
@@ -559,6 +581,6 @@ Third-party components and model weights are distributed or used under their ori
 ---
 
 <p align="center">
-  <strong>Stereo to 5.1 & 7.1 Surround Mixing Tool v4.0.0</strong><br>
+  <strong>Stereo to 5.1 & 7.1 Surround Mixing Tool v4.1.0</strong><br>
   <em>by ChanTrail</em>
 </p>

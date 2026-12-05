@@ -88,14 +88,16 @@ augmentations:
     random_polarity: 0.5
 
 inference:
+  # CUDA AMP stays enabled; XPU uses FP16 unless its tested fused GRU path is available.
+  use_amp: true
+  xpu_use_amp: true
+  xpu_amp_dtype: float16
+  xpu_gru_precompute: true
   # batch_size=1 优先保证 3-4 GB 显存显卡可用；高端显卡可尝试提高到 2-4。
   # batch_size=1 prioritizes compatibility with 3-4 GB VRAM GPUs; high-end GPUs may try 2-4.
   batch_size: 1
-  # 上游推理配置使用 8 秒窗口与 1 秒 hop，并用 Hann 窗重叠相加降低块边界接缝。
-  # The upstream inference configuration uses 8-second windows with a 1-second hop
-  # and Hann-windowed overlap-add to reduce chunk-boundary seams.
+  # Balanced speed profile: retain the 8-second Hann window and move by 2 seconds.
+  # This halves frame count vs the upstream 1-second hop; validate seams on real material.
   chunk_size: 384000
-  hop_size: 48000
-  # num_overlap 仅作为缺少 hop_size 时的兼容回退：384000 / 8 = 48000。
-  # num_overlap is only a compatibility fallback when hop_size is absent: 384000 / 8 = 48000.
-  num_overlap: 8
+  hop_size: 96000
+  num_overlap: 4

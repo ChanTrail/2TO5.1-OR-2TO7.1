@@ -4,9 +4,11 @@
 import { apiPost, apiRequest } from "@/api/client"
 import type {
   ApiStatusResponse,
+  AudioInputScan,
   ChannelConfigMap,
   ChannelConfigResponse,
   ConfigSlot,
+  ComputeDevicesResponse,
   ExportProgressResponse,
   MixerStatusResponse,
   ModelInfo,
@@ -69,6 +71,20 @@ export interface PreviewResponse {
 export function fetchModels(): Promise<ModelsResponse> {
   return apiRequest<ModelsResponse>("/api/models")
 }
+
+/**
+ * 获取当前 Python/PyTorch 运行环境的计算设备状态。
+ * Fetch compute-device status from the active Python/PyTorch runtime.
+ */
+export function fetchComputeDevices(): Promise<ComputeDevicesResponse> {
+  return apiRequest<ComputeDevicesResponse>("/api/compute_devices")
+}
+
+/** Scan source audio metadata before starting inference. */
+export function scanInputAudio(inputDir: string): Promise<AudioInputScan> {
+  return apiPost<AudioInputScan>("/api/scan_input_audio", { inputDir })
+}
+
 
 /**
  * 请求系统目录选择器。

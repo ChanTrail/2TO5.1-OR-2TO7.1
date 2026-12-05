@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # Windows Release 便携包构建脚本 / Windows Release portable package build script
-# 该脚本组装源码、Vue 前端构建产物、CUDA Python 运行环境与全部模型权重，并生成分卷 7z 压缩包。
-# This script assembles source code, Vue frontend build output, the CUDA Python runtime,
+# 该脚本组装源码、Vue 前端构建产物、Intel XPU Python 运行环境与全部模型权重，并生成分卷 7z 压缩包。
+# This script assembles source code, Vue frontend build output, the Intel XPU Python runtime,
 # and all model weights, then creates a multi-volume 7z archive.
 
 [CmdletBinding()]
@@ -139,10 +139,10 @@ try {
         Write-Step "跳过 Python 环境 / Skipping Python environment"
     }
     else {
-        Write-Step "安装 CUDA Python 运行环境 / Installing the CUDA Python runtime"
+        Write-Step "安装 Intel XPU Python 运行环境 / Installing the Intel XPU Python runtime"
         $resolvedCondaExe = Find-Conda -ExplicitPath $CondaExe
         Write-Host "使用 Conda / Using Conda: $resolvedCondaExe"
-        Install-PortablePythonEnvironment -CondaExe $resolvedCondaExe -PackageRoot $PackageRoot -WorkRoot $WorkRoot
+        Install-PortableXpuPythonEnvironment -CondaExe $resolvedCondaExe -PackageRoot $PackageRoot -WorkRoot $WorkRoot
 
         Write-Step "删除开发专用运行库文件 / Removing development-only runtime files"
         Remove-PackagingArtifacts -PackageRoot $PackageRoot

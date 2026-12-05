@@ -68,11 +68,11 @@ training:
   use_amp: false
 
 inference:
-  # batch_size 必须保持 1：router 把频率维折叠进 batch（batch×freq 的 BiLSTM 序列），
-  # 显存随 batch 超线性增长——8GB 显卡实测 batch=4 直接 OOM，batch=1 峰值约 2.2GB。
-  # batch_size must stay at 1: the router folds the frequency axis into the batch
-  # (batch×freq BiLSTM sequences), so VRAM grows super-linearly with batch size —
-  # batch=4 OOMs on an 8 GB GPU in measurements while batch=1 peaks at about 2.2 GB.
+  # CUDA/other backends keep a conservative FP32 default; Intel XPU enables FP16 AMP.
+  use_amp: false
+  xpu_use_amp: true
+  xpu_amp_dtype: float16
+  # Keep the low-memory batch default.
   batch_size: 1
   # 上游训练与评估使用 6 秒窗口 / 3 秒 hop（1/2 重叠）；hop=chunk/2 的 Hann 窗满足
   # COLA 完美重建，块边界无伪影。曾使用 1.5 秒 hop（1/4 重叠）但实测 60 秒立体声

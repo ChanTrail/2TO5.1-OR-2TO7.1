@@ -15,6 +15,7 @@ from einops import rearrange
 from librosa import hz_to_midi, midi_to_hz
 from torch import Tensor
 from torch.nn.modules import activation
+from .autocast import autocast_for_tensor_arg
 from torchaudio import functional as taF
 from torchaudio.functional.functional import _create_triangular_filterbank
 
@@ -818,7 +819,7 @@ class BanditEncoder(BandSplitModule):
             treat_channel_as_feature,
         )
 
-    @torch.autocast("cuda", enabled=True, dtype=torch.bfloat16)
+    @autocast_for_tensor_arg(dtype=torch.bfloat16)
     def forward(self, input):
         output = rearrange(input, "b c t f -> b c f t")
         output = super().forward(output)  # (b f t c)
@@ -865,7 +866,7 @@ class BanditDecoder(OverlappingMaskEstimationModule):
         self.n_src = n_src
         self.n_chan = in_channel  # must not use `self.in_channel` as it's defined as in_channel * n_src in the super class
 
-    @torch.autocast("cuda", enabled=True, dtype=torch.bfloat16)
+    @autocast_for_tensor_arg(dtype=torch.bfloat16)
     def forward(self, q, cond=None, **kwargs):
         q = rearrange(q, "b d t f -> b f t d")
         masks = super().forward(q, cond)  # (batch, in_channel * n_src, n_freq, n_time)

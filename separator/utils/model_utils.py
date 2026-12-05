@@ -25,6 +25,7 @@ from ml_collections import ConfigDict
 from torch.optim import SGD, Adam, AdamW, RAdam, RMSprop
 from tqdm.auto import tqdm
 
+from .device import get_autocast_context, resolve_device
 from .muon import SingleDeviceMuonWithAuxAdam
 
 
@@ -107,7 +108,7 @@ def demix(  # noqa: C901
 
     use_amp = getattr(config.training, "use_amp", True)
 
-    with torch.cuda.amp.autocast(enabled=use_amp):
+    with get_autocast_context(device, enabled=use_amp):
         with torch.inference_mode():
             # Initialize result and counter tensors
             req_shape = (num_instruments,) + mix.shape
@@ -212,17 +213,33 @@ def initialize_model_and_device(
             - The model moved to that device (wrapped in DataParallel if applicable).
     """
 
-    if torch.cuda.is_available():
-        if len(device_ids) <= 1:
-            device = torch.device(f"cuda:{device_ids[0]}")
-            model = model.to(device)
-        else:
-            device = torch.device(f"cuda:{device_ids[0]}")
-            model = nn.DataParallel(model, device_ids=device_ids).to(device)
+    # Normalize device IDs because some callers provide an integer
+    # while others provide a list.
+    if isinstance(device_ids, int):
+        selected_device_ids = [device_ids]
     else:
-        device = "cpu"
-        model = model.to(device)
-        print("CUDA is not available. Running on CPU.")
+        selected_device_ids = list(device_ids or [])
+
+    device = resolve_device(device_ids=selected_device_ids)
+
+    # PyTorch DataParallel is used here only for CUDA multi-GPU execution.
+    # XPU currently runs on one selected Intel device.
+    if device.type == "cuda" and len(selected_device_ids) > 1:
+        model = nn.DataParallel(
+            model,
+            device_ids=selected_device_ids,
+        )
+
+    elif device.type == "xpu" and len(selected_device_ids) > 1:
+        print(
+            "Intel XPU inference currently uses one device; "
+            f"selected {device}."
+        )
+
+    model = model.to(device)
+
+    if device.type == "cpu":
+        print("CUDA and XPU are unavailable. Running on CPU.")
 
     return device, model
 

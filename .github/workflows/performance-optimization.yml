@@ -1,0 +1,170 @@
+name: Build Performance Optimization Patch
+
+on:
+  push:
+    branches: [feature/intel-xpu]
+    paths:
+      - "web_mixer.py"
+      - "separator/inference.py"
+      - "separator/utils/bandit_inference.py"
+      - "separator/configs/dbs_tiger_dnr_config.yaml"
+      - "separator/configs/bandit_v2_multi_config.yaml"
+      - "frontend/**"
+      - ".github/workflows/performance-optimization.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-optimization-patch:
+    name: Validate and package performance patch
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        name: Checkout optimization source
+      - uses: actions/setup-node@v4
+        name: Set up Node.js
+        with:
+          node-version: "24"
+      - name: Enable pinned pnpm
+        shell: pwsh
+        run: |
+          corepack enable
+          corepack prepare pnpm@12.23.0 --activate
+      - name: Install frontend dependencies
+        shell: pwsh
+        run: pnpm -C frontend install --frozen-lockfile
+      - name: Type-check and build frontend
+        shell: pwsh
+        run: |
+          pnpm -C frontend build
+          if ($LASTEXITCODE -ne 0) { throw "Vue/TypeScript build failed" }
+          if (-not (Test-Path "frontend/dist/index.html")) { throw "frontend/dist/index.html missing" }
+      - name: Compile-check Python
+        shell: pwsh
+        run: |
+          python -c "from pathlib import Path; files=['web_mixer.py','separator/inference.py','separator/utils/bandit_inference.py']; [compile(Path(p).read_text(encoding='utf-8-sig'),p,'exec') for p in files]; print('Python syntax: PASS')"
+      - name: Validate optimization config
+        shell: pwsh
+        run: |
+          $dbs = Get-Content "separator/configs/dbs_tiger_dnr_config.yaml" -Raw
+          $bandit = Get-Content "separator/configs/bandit_v2_multi_config.yaml" -Raw
+          if ($dbs -notmatch "xpu_use_amp:\s*true" -or $dbs -notmatch "xpu_amp_dtype:\s*float16") { throw "DBS FP16 config missing" }
+          if ($bandit -notmatch "xpu_gru_precompute:\s*true" -or $bandit -notmatch "hop_size:\s*96000") { throw "Bandit optimization config missing" }
+      - name: Assemble update-only ZIP
+        shell: pwsh
+        run: |
+          $packageRoot = Join-Path $env:RUNNER_TEMP "performance-optimization"
+          New-Item -ItemType Directory -Path $packageRoot -Force | Out-Null
+          $payloadPaths = @(
+            "web_mixer.py",
+            "separator/inference.py",
+            "separator/utils/bandit_inference.py",
+            "separator/configs/dbs_tiger_dnr_config.yaml",
+            "separator/configs/bandit_v2_multi_config.yaml"
+          )
+          foreach ($relative in $payloadPaths) {
+            $destination = Join-Path $packageRoot $relative
+            New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+            Copy-Item -LiteralPath $relative -Destination $destination -Force
+          }
+          $frontendTarget = Join-Path $packageRoot "frontend"
+          New-Item -ItemType Directory -Path $frontendTarget -Force | Out-Null
+          Copy-Item -LiteralPath "frontend/dist" -Destination $frontendTarget -Recurse -Force
+
+          $commit = (git rev-parse HEAD).Trim()
+          $readme = @"
+          2TO5.1-OR-2TO7.1 Performance Optimization Patch
+          Source commit: $commit
+
+          INSTALL:
+          1. Stop the portable app completely.
+          2. Extract this ZIP to a temporary directory.
+          3. Run Windows PowerShell 5.1 or PowerShell 7 in that directory:
+             .\install.ps1 -TargetDirectory "D:\path\to\portable\folder"
+          4. Restart with the normal start.bat.
+
+          The installer backs up replaced files under _optimization_backup.
+          It does NOT replace Python/PyTorch/XPU libraries, model weights,
+          user config, input/output directories, or separation caches.
+
+          - Source audio with more than 2 channels (or unknown metadata) requires explicit consent.
+          - GPU mode refuses silent CPU fallback.
+          - DBS-TIGER enables XPU FP16 autocast for local testing.
+          - Bandit v2 tries the version-gated XPU GRU optimization; unavailable operators
+            fall back to the configured XPU FP16 policy.
+          - Bandit v2 defaults to 2-second hop. A quality-first A/B test can use
+            SURROUND_BANDIT_HOP_SECONDS=1 in the same terminal before start.bat.
+          - The 2-second hop trades overlap redundancy for speed; verify transition quality.
+
+          GitHub Actions checks Python syntax and frontend build. Hosted Actions workers
+          have no Intel Arc device; real speed, FP16 stability and audio quality must be
+          validated on the target laptop.
+          "@
+          Set-Content -LiteralPath (Join-Path $packageRoot "README.txt") -Value $readme -Encoding UTF8
+
+          $installer = @'
+          [CmdletBinding()]
+          param([Parameter(Mandatory=$true)][string]$TargetDirectory)
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = "Stop"
+          $sourceRoot = $PSScriptRoot
+          $targetRoot = (Resolve-Path -LiteralPath $TargetDirectory).Path
+          $stamp = Get-Date -Format "yyyyMMdd_HHmmss"
+          $backupRoot = Join-Path $targetRoot "_optimization_backup\$stamp"
+          New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
+          $payload = @(Get-ChildItem -LiteralPath $sourceRoot -File -Recurse | Where-Object { $_.Name -notin @("install.ps1","README.txt") })
+          if (-not ($payload | Where-Object { $_.FullName -eq (Join-Path $sourceRoot "web_mixer.py") })) { throw "web_mixer.py missing from patch" }
+          if (-not (Test-Path -LiteralPath (Join-Path $sourceRoot "frontend\dist\index.html"))) { throw "frontend dist missing from patch" }
+          $sourceRootFull = [System.IO.Path]::GetFullPath($sourceRoot)
+          $trimChars = [char[]]@([char]92, [char]47)
+          $sourceRootPrefix = $sourceRootFull.TrimEnd($trimChars) + [System.IO.Path]::DirectorySeparatorChar
+          $backedUp = New-Object System.Collections.Generic.List[string]
+          try {
+            foreach ($sourceFile in $payload) {
+              $sourceFileFull = [System.IO.Path]::GetFullPath($sourceFile.FullName)
+              if (-not $sourceFileFull.StartsWith($sourceRootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { throw "Patch file is outside source root: $sourceFileFull" }
+              $relative = $sourceFileFull.Substring($sourceRootPrefix.Length)
+              $targetFile = Join-Path $targetRoot $relative
+              New-Item -ItemType Directory -Path (Split-Path -Parent $targetFile) -Force | Out-Null
+              if (Test-Path -LiteralPath $targetFile -PathType Leaf) {
+                $backupFile = Join-Path $backupRoot $relative
+                New-Item -ItemType Directory -Path (Split-Path -Parent $backupFile) -Force | Out-Null
+                Copy-Item -LiteralPath $targetFile -Destination $backupFile -Force
+                $backedUp.Add($relative)
+              }
+              Copy-Item -LiteralPath $sourceFile.FullName -Destination $targetFile -Force
+            }
+            Write-Host "Performance patch installed. Backup: $backupRoot" -ForegroundColor Green
+          } catch {
+            foreach ($relative in $backedUp) {
+              $backupFile = Join-Path $backupRoot $relative
+              $targetFile = Join-Path $targetRoot $relative
+              if (Test-Path -LiteralPath $backupFile) { Copy-Item -LiteralPath $backupFile -Destination $targetFile -Force }
+            }
+            throw
+          }
+          '@
+          Set-Content -LiteralPath (Join-Path $packageRoot "install.ps1") -Value $installer -Encoding UTF8
+          # Exercise the generated installer under inbox Windows PowerShell 5.1.
+          $testTarget = Join-Path $env:RUNNER_TEMP "performance-optimization-ps51-test"
+          New-Item -ItemType Directory -Path $testTarget -Force | Out-Null
+          $windowsPowerShell = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
+          & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $packageRoot "install.ps1") -TargetDirectory $testTarget
+          if ($LASTEXITCODE -ne 0) { throw "Installer failed under Windows PowerShell 5.1" }
+          if (-not (Test-Path -LiteralPath (Join-Path $testTarget "web_mixer.py"))) { throw "PowerShell 5.1 installer smoke test did not copy web_mixer.py" }
+          Write-Host "Windows PowerShell 5.1 installer smoke test: PASS" -ForegroundColor Green
+
+          $zipPath = Join-Path $env:RUNNER_TEMP "2TO5.1-OR-2TO7.1-Performance-Optimization.zip"
+          if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+          Compress-Archive -Path (Join-Path $packageRoot "*") -DestinationPath $zipPath -CompressionLevel Optimal
+          Get-Item -LiteralPath $zipPath | Select-Object Name, Length | Format-Table -AutoSize
+      - name: Upload performance patch
+        uses: actions/upload-artifact@v4
+        with:
+          name: 2TO5.1-OR-2TO7.1-Performance-Optimization
+          path: ${{ runner.temp }}/2TO5.1-OR-2TO7.1-Performance-Optimization.zip
+          if-no-files-found: error
+          retention-days: 30

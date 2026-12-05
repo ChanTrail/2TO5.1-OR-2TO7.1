@@ -11,6 +11,14 @@ from torch import nn
 from torch.nn.modules import rnn
 from torch.utils.checkpoint import checkpoint_sequential
 
+from .xpu_gru import (
+    XPUGRUBackendError,
+    disable_xpu_gru_precompute_for_context,
+    is_xpu_gru_precompute_enabled,
+    precomputed_gru,
+    should_use_xpu_gru_precompute,
+)
+
 
 class TimeFrequencyModellingModule(nn.Module):
     def __init__(self) -> None:
@@ -57,7 +65,37 @@ class ResidualRNN(nn.Module):
 
         batch, n_uncrossed, n_across, emb_dim = z.shape
         z = torch.reshape(z, (batch * n_uncrossed, n_across, emb_dim))
-        z = self.rnn(z)[0]
+        if (
+            is_xpu_gru_precompute_enabled()
+            and should_use_xpu_gru_precompute(self.rnn, z)
+        ):
+            try:
+                z = precomputed_gru(self.rnn, z)
+            except XPUGRUBackendError as exc:
+                # Confirm that previously queued XPU work has completed
+                # before attempting to continue through the native path.
+                #
+                # If synchronization fails, propagate the error. Do not
+                # continue with a potentially unhealthy XPU execution context.
+                torch.xpu.synchronize(z.device)
+
+                # Disable the optimization for the rest of this inference
+                # request, preventing repeated failures in later GRU modules
+                # and audio chunks.
+                disable_xpu_gru_precompute_for_context()
+
+                warnings.warn(
+                    "XPU GRU precomputation is unavailable at runtime. "
+                    "Falling back to native nn.GRU for the remainder of "
+                    "this inference request. Reason: "
+                    f"{exc}",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+
+                z = self.rnn(z)[0]
+        else:
+            z = self.rnn(z)[0]
         z = torch.reshape(z, (batch, n_uncrossed, n_across, -1))
 
         z = self.fc(z)  # (batch, n_uncrossed, n_across, emb_dim)

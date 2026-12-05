@@ -23,7 +23,7 @@ interface Props {
 }
 
 withDefaults(defineProps<Props>(), {
-  subtitle: "立体声转 5.1 / 7.1 声道 v4.0.0 by ChanTrail",
+  subtitle: "立体声转 5.1 / 7.1 声道 v4.1.0 by ChanTrail",
   badge: "",
 })
 

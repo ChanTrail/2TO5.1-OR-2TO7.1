@@ -38,6 +38,7 @@ PYTHON_DIRECTORIES: Sequence[str] = (
 # Explicit scope for YAML syntax checks; includes model configs, the Conda environment, and GitHub Actions workflows.
 YAML_FILES: Sequence[str] = (
     "environment.yml",
+    "environment-xpu.yml",
     "models.yaml",
 )
 
@@ -155,7 +156,7 @@ def check_yaml_file(path: Path) -> Optional[str]:
         Optional[str]: 语法错误说明；没有错误时返回 ``None`` / Syntax error details, or ``None`` when valid.
     """
     try:
-        with path.open("r", encoding="utf-8") as yaml_file:
+        with path.open("r", encoding="utf-8-sig") as yaml_file:
             yaml.compose(yaml_file, Loader=yaml.SafeLoader)
     except (OSError, yaml.YAMLError, UnicodeDecodeError) as exc:
         return str(exc)

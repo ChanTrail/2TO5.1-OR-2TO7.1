@@ -591,7 +591,7 @@ def separate_audio_internal(input_file, hardware_choice, mixer_session=None):  #
                     error_lines.append(line)
 
                 if mixer_session:
-                    device_match = re.search(r"Using device:\\s*([^\\s]+)\\s*\\((.*?)\\)", line)
+                    device_match = re.search(r"Using device:\s*([^\s]+)\s*\((.*?)\)", line)
                     if device_match:
                         mixer_session.runtime_device_type = device_match.group(1).split(":")[0].lower()
                         mixer_session.runtime_device = f"{device_match.group(1)}（{device_match.group(2)}）"

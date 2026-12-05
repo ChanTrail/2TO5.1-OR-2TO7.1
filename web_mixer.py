@@ -761,6 +761,9 @@ def process_audio_files_thread(config):  # noqa: C901
             first_audio.is_loaded = True
 
         mixer_session.is_ready = True
+        if mixer_session.runtime_device == "等待推理器启动…":
+            mixer_session.runtime_device = "本次未启动推理进程（复用了已有分离缓存或没有待处理文件）"
+            mixer_session.runtime_device_type = "cached"
         mixer_session.processing_status = "ready"
 
         success_count = len(mixer_session.audio_files)

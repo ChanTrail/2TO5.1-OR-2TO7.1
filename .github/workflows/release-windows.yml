@@ -32,7 +32,7 @@ jobs:
     name: Build Windows x64 Portable 7z
     # windows-2022 预装 Miniconda 与 7-Zip，并提供高速临时盘；适合大型 Intel XPU 环境打包。
     # windows-2022 preinstalls Miniconda and 7-Zip and provides a fast temporary disk,
-    # making it suitable for packaging a Intel XPU environment.
+    # making it suitable for packaging an Intel XPU environment.
     runs-on: windows-2022
     timeout-minutes: 360
 

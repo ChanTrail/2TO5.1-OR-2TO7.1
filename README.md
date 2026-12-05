@@ -489,12 +489,12 @@ Web GUI 会根据模型音源布局自动选择默认配置；所有音量仍可
 <details>
 <summary><strong>Q: GPU 模式运行出错？</strong></summary>
 
-请确认：
+请按实际使用的计算后端检查：
 
-1. 已安装 NVIDIA 显卡驱动；
-2. 显存 ≥ 3GB；
-3. 使用 NVIDIA CUDA 时，`python -X utf8 scripts/check_env.py --strict-cuda` 可以通过；使用 Intel XPU 时运行 `--require-xpu-device`；
-4. 如仍有问题，切换到 CPU 模式。
+1. NVIDIA CUDA：确认 NVIDIA 显卡驱动正常；Intel XPU：确认 Intel Arc / Core Ultra 显卡驱动受支持且已安装；
+2. Intel XPU 便携版应显示 PyTorch `2.8.0+xpu`，可运行 `python -X utf8 scripts/check_env.py --require-xpu-build` 检查；
+3. NVIDIA CUDA 使用 `--strict-cuda` 检查；Intel XPU 使用 `--require-xpu-device` 执行真实设备张量测试；
+4. 显存/共享内存需求取决于具体模型和配置；仍有问题时可切换 CPU 对照排查。
 
 </details>
 

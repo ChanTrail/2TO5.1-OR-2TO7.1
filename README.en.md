@@ -490,12 +490,12 @@ The current Windows Triton wheel filename contains `cp312`, meaning it is compat
 <details>
 <summary><strong>Q: What should I do when GPU mode fails?</strong></summary>
 
-Check the following:
+Check the backend you are using:
 
-1. The NVIDIA graphics driver is installed;
-2. The GPU has at least 3GB VRAM;
-3. For NVIDIA CUDA, `python -X utf8 scripts/check_env.py --strict-cuda` passes; for Intel XPU, run `--require-xpu-device`;
-4. If the problem persists, switch to CPU mode.
+1. NVIDIA CUDA: confirm the NVIDIA driver is working; Intel XPU: install a supported Intel Arc / Core Ultra graphics driver;
+2. The Intel XPU portable build should report PyTorch `2.8.0+xpu`; verify it with `python -X utf8 scripts/check_env.py --require-xpu-build`;
+3. For NVIDIA CUDA, use `--strict-cuda`; for Intel XPU, use `--require-xpu-device` to run an actual device tensor test;
+4. Memory requirements depend on the selected model and configuration. If problems persist, compare against CPU mode.
 
 </details>
 

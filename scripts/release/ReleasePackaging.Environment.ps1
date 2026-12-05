@@ -47,18 +47,8 @@ function New-ReleaseRequirementsFile {
         "# 通用 Python 包优先使用清华镜像 / General Python packages prefer the Tsinghua mirror",
         "# Release 构建使用官方 PyPI 源 / Release builds use the official PyPI index"
     )
-    $requirementsText = $requirementsText.Replace(
-        "# CUDA 12.9 PyTorch 轮子优先使用南京大学镜像，官方源作为备份。",
-        "# Release 构建使用官方 PyTorch CUDA 12.9 索引。"
-    )
-    $requirementsText = $requirementsText.Replace(
-        "# CUDA 12.9 PyTorch wheels prefer the Nanjing University mirror, with the official index as fallback.",
-        "# Release builds use the official PyTorch CUDA 12.9 index."
-    )
-
-    # 南京大学 PyTorch 镜像替换为官方源后可能与原有官方行重复；去重以避免 pip 重复索引警告。
-    # Replacing the Nanjing PyTorch mirror with the official index can duplicate the existing
-    # official line; deduplicate index lines to avoid repeated-index warnings from pip.
+    # 对重复的 pip 索引行去重，避免同一索引重复出现。
+    # Deduplicate repeated pip index lines to avoid duplicate index entries.
     $seenIndexLines = @{}
     $releaseLines = New-Object System.Collections.Generic.List[string]
     foreach ($line in ($requirementsText -split "`r?`n")) {

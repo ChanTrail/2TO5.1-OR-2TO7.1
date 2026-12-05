@@ -251,7 +251,7 @@ def check_cuda(strict_cuda: bool) -> Tuple[List[str], List[str], List[str]]:
 
     infos.append(f"PyTorch {torch.__version__}")
     cuda_build = getattr(torch.version, "cuda", None)
-    infos.append(f"PyTorch CUDA 构建版本 / CUDA build version: {cuda_build or 'CPU-only'}")
+    infos.append(f"PyTorch CUDA 构建版本 / CUDA build version: {cuda_build or 'not included'}")
 
     if not torch.cuda.is_available():
         message = "未检测到 NVIDIA CUDA 设备；继续检查其他计算后端 / No NVIDIA CUDA device detected; checking other compute backends"
@@ -340,7 +340,37 @@ def check_xpu(
     return infos, warnings, errors
 
 
-def check_project_files(def main() -> int:
+def check_project_files(repo_root: Path) -> Tuple[List[str], List[str]]:
+    """
+    检查项目关键文件是否存在，并将模型权重缺失作为警告处理。
+    Check required project files and treat missing model weights as warnings.
+
+    Params：
+        repo_root (Path): 项目根目录路径 / Project root directory path.
+
+    Returns：
+        Tuple[List[str], List[str]]: 错误列表与警告列表 / Error and warning lists.
+    """
+    errors: List[str] = []
+    warnings: List[str] = []
+
+    for relative_path in REQUIRED_PROJECT_FILES:
+        if not (repo_root / relative_path).exists():
+            errors.append(f"缺少项目文件 / Missing project file: {relative_path}")
+
+    model_dir = repo_root / "separator" / "models"
+    model_suffixes = ("*.ckpt", "*.pt", "*.pth", "*.bin", "*.safetensors")
+    has_model_file = any(list(model_dir.glob(pattern)) for pattern in model_suffixes)
+    if not has_model_file:
+        warnings.append(
+            "未找到模型权重；请从 HuggingFace 下载后才能执行实际音频分离 / "
+            "No model weights found; download them from HuggingFace before real audio separation"
+        )
+
+    return errors, warnings
+
+
+def main() -> int:
     """
     执行所有环境检查并输出汇总结果。
     Run all environment checks and print a summary.

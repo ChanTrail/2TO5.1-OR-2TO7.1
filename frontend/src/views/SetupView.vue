@@ -352,7 +352,7 @@ onBeforeUnmount(() => {
 
               <div class="mt-3 rounded-lg border border-primary/20 bg-background/40 p-3">
                 <p class="text-xs font-medium text-muted-foreground">推理子进程实际使用的设备</p>
-                <p class="mt-1 break-words text-sm font-semibold">{{ actualInferenceDevice }}</p>
+                <p class="mt-1 break-words text-sm font-semibold" :class="actualInferenceDeviceType === 'xpu' ? 'text-emerald-500' : ''">{{ actualInferenceDevice }}</p>
                 <p class="mt-1 text-xs text-muted-foreground">该字段来自 separator/inference.py 输出的 Using device 日志，而不是仅根据驱动或设备可用性推测。</p>
               </div>
 

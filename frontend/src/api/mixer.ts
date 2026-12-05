@@ -4,6 +4,7 @@
 import { apiPost, apiRequest } from "@/api/client"
 import type {
   ApiStatusResponse,
+  AudioInputScan,
   ChannelConfigMap,
   ChannelConfigResponse,
   ConfigSlot,
@@ -78,6 +79,12 @@ export function fetchModels(): Promise<ModelsResponse> {
 export function fetchComputeDevices(): Promise<ComputeDevicesResponse> {
   return apiRequest<ComputeDevicesResponse>("/api/compute_devices")
 }
+
+/** Scan source audio metadata before starting inference. */
+export function scanInputAudio(inputDir: string): Promise<AudioInputScan> {
+  return apiPost<AudioInputScan>("/api/scan_input_audio", { inputDir })
+}
+
 
 /**
  * 请求系统目录选择器。

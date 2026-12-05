@@ -50,9 +50,31 @@ export interface ProcessingConfig {
   inputDir: string
   /** 输出目录 / Output directory */
   outputDir: string
+  /** Explicit consent for 3+ channel or unknown-channel audio tracks. */
+  confirm_multichannel?: boolean
 }
 
-/** 单个 PyTorch 计算后端的检测结果 / Status for one PyTorch compute backend */
+/** 单个 PyTorch 计算后端的检测结果 / Status for one PyTorch compute backend *//** Input audio metadata returned by the preflight scan. */
+export interface AudioTrackMetadata {
+  name: string
+  channels: number | null
+  sample_rate: number | null
+  duration_seconds: number | null
+  channel_layout: string | null
+  error?: string | null
+}
+
+export interface AudioInputScan {
+  status: string
+  directory: string
+  total_files: number
+  mono_or_stereo_files: number
+  multichannel_files: AudioTrackMetadata[]
+  unknown_files: AudioTrackMetadata[]
+  tracks: AudioTrackMetadata[]
+}
+
+
 export interface ComputeBackendStatus {
   /** 后端是否有可用设备 / Whether the backend has an available device */
   available: boolean
@@ -107,6 +129,7 @@ export interface ProcessingStatusResponse {
   /** 推理子进程实际报告的设备 / Device reported by the inference subprocess */
   runtime_device?: string
   runtime_device_type?: string
+  performance_summary?: string
 }
 
 /** 声道路由源 / Channel routing source */
@@ -195,6 +218,8 @@ export interface MixerStatusResponse {
   /** 推理子进程实际报告的设备 / Device reported by the inference subprocess */
   runtime_device?: string
   runtime_device_type?: string
+  performance_summary?: string
+  audio_input_scan?: AudioInputScan | null
   /** 是否全部导出 / Whether all files exported */
   all_exported: boolean
 }
@@ -219,6 +244,7 @@ export interface ChannelConfigResponse {
 export interface ApiStatusResponse {
   /** 状态 / Response status */
   status?: string
+  scan?: AudioInputScan
   /** 错误 / Error message */
   error?: string
   /** 应用数量 / Number of files updated */

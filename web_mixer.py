@@ -11,6 +11,7 @@ the ``web_core`` package for testability and future extension.
 
 import copy
 import gc
+import json
 import hashlib
 import os
 import queue
@@ -52,6 +53,80 @@ FRONTEND_DIST = os.path.abspath(os.path.join(os.path.dirname(__file__), "fronten
 # Vite 使用 ``/app/`` base；Flask 的 ``/app/*`` 静态路由负责 hashed assets。
 # Vite uses the ``/app/`` base; Flask's ``/app/*`` static route serves hashed assets.
 app = Flask(__name__, static_folder=FRONTEND_DIST, static_url_path="/app")
+
+AUDIO_EXTENSIONS = {
+    ".wav", ".mp3", ".flac", ".ogg", ".aiff", ".aif", ".m4a",
+    ".wma", ".aac", ".opus", ".alac", ".ape",
+}
+
+
+def inspect_audio_metadata(file_path):
+    """Read audio metadata without decoding the full waveform."""
+    try:
+        info = sf.info(file_path)
+        channels = int(info.channels) if info.channels else None
+        return {
+            "name": os.path.basename(file_path),
+            "channels": channels,
+            "sample_rate": int(info.samplerate) if info.samplerate else None,
+            "duration_seconds": float(info.duration) if info.duration is not None else None,
+            "channel_layout": "mono" if channels == 1 else "stereo" if channels == 2 else None,
+            "error": None,
+        }
+    except Exception as soundfile_error:
+        ffprobe = shutil.which("ffprobe")
+        if ffprobe:
+            try:
+                result = subprocess.run(
+                    [ffprobe, "-v", "error", "-select_streams", "a:0",
+                     "-show_entries", "stream=channels,channel_layout,sample_rate,duration",
+                     "-of", "json", file_path],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=20, check=False,
+                )
+                if result.returncode == 0:
+                    streams = (json.loads(result.stdout or "{}").get("streams") or [])
+                    if streams:
+                        stream = streams[0]
+                        channels = int(stream["channels"]) if stream.get("channels") else None
+                        return {
+                            "name": os.path.basename(file_path),
+                            "channels": channels,
+                            "sample_rate": int(stream["sample_rate"]) if stream.get("sample_rate") else None,
+                            "duration_seconds": float(stream["duration"]) if stream.get("duration") else None,
+                            "channel_layout": stream.get("channel_layout"),
+                            "error": None,
+                        }
+                error_text = f"FFprobe could not identify an audio stream (exit {result.returncode})"
+            except Exception as ffprobe_error:  # noqa: BLE001
+                error_text = f"{type(ffprobe_error).__name__}: {ffprobe_error}"
+        else:
+            error_text = f"{type(soundfile_error).__name__}: {soundfile_error}"
+        return {
+            "name": os.path.basename(file_path), "channels": None, "sample_rate": None,
+            "duration_seconds": None, "channel_layout": None, "error": error_text,
+        }
+
+
+def scan_audio_directory(input_directory):
+    """Return a lightweight channel-count inventory for supported audio files."""
+    if not input_directory or not os.path.isdir(input_directory):
+        raise ValueError(f"输入目录不存在或不可访问：{input_directory}")
+    names = sorted(
+        name for name in os.listdir(input_directory)
+        if os.path.isfile(os.path.join(input_directory, name))
+        and os.path.splitext(name)[1].lower() in AUDIO_EXTENSIONS
+    )
+    tracks = [inspect_audio_metadata(os.path.join(input_directory, name)) for name in names]
+    multichannel = [t for t in tracks if t["channels"] is not None and t["channels"] > 2]
+    unknown = [t for t in tracks if t["channels"] is None]
+    return {
+        "status": "ok", "directory": os.path.abspath(input_directory),
+        "total_files": len(tracks),
+        "mono_or_stereo_files": sum(1 for t in tracks if t["channels"] is not None and t["channels"] <= 2),
+        "multichannel_files": multichannel, "unknown_files": unknown, "tracks": tracks,
+    }
+
 
 
 def _serve_vue_app():
@@ -202,6 +277,8 @@ class MixerSession:
         self.hardware_choice = "1"
         self.runtime_device = "尚未开始推理"
         self.runtime_device_type = "unknown"
+        self.performance_summary = ""
+        self.audio_input_scan = None
         self.model_choice = "0"
         self.model_type = "bs_roformer"
         self.source_layout = "music"
@@ -567,6 +644,11 @@ def separate_audio_internal(input_file, hardware_choice, mixer_session=None):  #
     import re
 
     error_lines = []
+    child_env = os.environ.copy()
+    if hardware_choice == "1":
+        child_env["SURROUND_REQUIRE_ACCELERATOR"] = "1"
+    else:
+        child_env.pop("SURROUND_REQUIRE_ACCELERATOR", None)
 
     try:
         process = subprocess.Popen(
@@ -577,6 +659,7 @@ def separate_audio_internal(input_file, hardware_choice, mixer_session=None):  #
             bufsize=1,
             encoding="utf-8",
             errors="replace",
+            env=child_env,
         )
 
         while True:
@@ -595,6 +678,10 @@ def separate_audio_internal(input_file, hardware_choice, mixer_session=None):  #
                     if device_match:
                         mixer_session.runtime_device_type = device_match.group(1).split(":")[0].lower()
                         mixer_session.runtime_device = f"{device_match.group(1)}（{device_match.group(2)}）"
+                    performance_match = re.search(r"\[PERF\]\s*(.+)", line)
+                    if performance_match:
+                        previous = mixer_session.performance_summary.splitlines() if mixer_session.performance_summary else []
+                        mixer_session.performance_summary = "\n".join((previous + [performance_match.group(1)])[-8:])
                     progress_match = re.search(r"(\d+)%\|", line)
                     if progress_match:
                         progress = int(progress_match.group(1))
@@ -642,6 +729,7 @@ def process_audio_files_thread(config):  # noqa: C901
         mixer_session.hardware_choice = hardware_choice
         mixer_session.runtime_device = "等待推理器启动…"
         mixer_session.runtime_device_type = "unknown"
+        mixer_session.performance_summary = ""
         mixer_session.model_choice = model_choice
         mixer_session.input_directory = input_directory
         mixer_session.output_directory = output_directory
@@ -659,31 +747,20 @@ def process_audio_files_thread(config):  # noqa: C901
         )
 
         audio_files_to_process = []
-        AUDIO_EXTENSIONS = {
-            ".wav",
-            ".mp3",
-            ".flac",
-            ".ogg",
-            ".aiff",
-            ".aif",
-            ".m4a",
-            ".wma",
-            ".aac",
-            ".opus",
-            ".alac",
-            ".ape",
-        }
-        files = [
-            f
-            for f in os.listdir(input_directory)
-            if os.path.isfile(os.path.join(input_directory, f)) and os.path.splitext(f)[1].lower() in AUDIO_EXTENSIONS
-        ]
+        scan = config.get("_audio_scan") or scan_audio_directory(input_directory)
+        mixer_session.audio_input_scan = scan
+        files = [t["name"] for t in scan["tracks"] if os.path.isfile(os.path.join(input_directory, t["name"]))]
         total_files = len(files)
+        scan_by_name = {t["name"]: t for t in scan["tracks"]}
+        print(f"Input audio scan: {total_files} file(s), {len(scan['multichannel_files'])} multichannel, {len(scan['unknown_files'])} unknown-channel")
 
         for idx, filename in enumerate(files):
             file_path = os.path.join(input_directory, filename)
 
-            mixer_session.processing_message = f"正在处理: {filename}"
+            track = scan_by_name.get(filename, {})
+            channels = track.get("channels")
+            channel_hint = f" · 输入 {channels} ch" if channels else " · 输入声道数未知"
+            mixer_session.processing_message = f"正在处理: {filename}{channel_hint}"
             mixer_session.processing_progress = f"{idx + 1}/{total_files}"
 
             temp_dir = "temp"
@@ -764,6 +841,7 @@ def process_audio_files_thread(config):  # noqa: C901
         if mixer_session.runtime_device == "等待推理器启动…":
             mixer_session.runtime_device = "本次未启动推理进程（复用了已有分离缓存或没有待处理文件）"
             mixer_session.runtime_device_type = "cached"
+            mixer_session.performance_summary = "缓存复用或没有待处理文件；本次没有运行模型推理。"
         mixer_session.processing_status = "ready"
 
         success_count = len(mixer_session.audio_files)
@@ -782,14 +860,39 @@ def process_audio_files_thread(config):  # noqa: C901
         print(f"处理错误: {e}")
 
 
+@app.route("/api/scan_input_audio", methods=["POST"])
+def scan_input_audio():
+    """Scan source channels, sample rates and durations before inference."""
+    data = request.get_json(silent=True) or {}
+    try:
+        scan = scan_audio_directory(data.get("inputDir", ""))
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"status": "error", "error": str(exc)}), 400
+    if scan["total_files"] == 0:
+        return jsonify({"status": "error", "error": "输入目录中没有找到支持的音频文件", "scan": scan}), 400
+    return jsonify(scan)
+
+
 @app.route("/api/start_processing", methods=["POST"])
 def start_processing():
-    """开始处理音频文件"""
-    data = request.json
-
+    """Start only after explicit consent for multichannel or unknown-channel files."""
+    data = request.get_json(silent=True) or {}
     if not data.get("inputDir") or not data.get("outputDir"):
         return jsonify({"status": "error", "error": "请选择输入和输出目录"})
-
+    try:
+        scan = scan_audio_directory(data["inputDir"])
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"status": "error", "error": str(exc)}), 400
+    if scan["total_files"] == 0:
+        return jsonify({"status": "error", "error": "输入目录中没有找到支持的音频文件", "scan": scan}), 400
+    if (scan["multichannel_files"] or scan["unknown_files"]) and not data.get("confirm_multichannel", False):
+        return jsonify({
+            "status": "confirmation_required",
+            "scan": scan,
+            "message": "检测到多声道或未知声道数文件；继续后会按原始声道数逐声道分离。",
+        })
+    data["_audio_scan"] = scan
+    mixer_session.audio_input_scan = scan
     mixer_session.processing_status = "processing"
     mixer_session.processing_message = "正在扫描音频文件..."
     mixer_session.processing_progress = ""
@@ -815,6 +918,8 @@ def processing_status():
             "failed_files": mixer_session.failed_files,
             "runtime_device": mixer_session.runtime_device,
             "runtime_device_type": mixer_session.runtime_device_type,
+            "performance_summary": mixer_session.performance_summary,
+            "audio_input_scan": mixer_session.audio_input_scan,
         }
     )
 
@@ -853,6 +958,8 @@ def get_status():
             "model_type": mixer_session.model_type,
             "runtime_device": mixer_session.runtime_device,
             "runtime_device_type": mixer_session.runtime_device_type,
+            "performance_summary": mixer_session.performance_summary,
+            "audio_input_scan": mixer_session.audio_input_scan,
             "all_exported": mixer_session.get_all_export_completed(),
         }
     )

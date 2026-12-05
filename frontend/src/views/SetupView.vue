@@ -12,7 +12,7 @@ import type { Component } from "vue"
 import { AudioWaveform, CircleAlert, CircleCheck, Clapperboard, Cpu, FolderOpen, Gauge, Gpu, Info, Music, RefreshCw, Rocket, Waypoints } from "@lucide/vue"
 import { useRouter } from "vue-router"
 
-import { browseDirectory, fetchComputeDevices, fetchModels, fetchProcessingStatus, startProcessing } from "@/api/mixer"
+import { browseDirectory, fetchComputeDevices, fetchModels, fetchProcessingStatus, scanInputAudio, startProcessing } from "@/api/mixer"
 import AppFooter from "@/components/layout/AppFooter.vue"
 import AppHeader from "@/components/layout/AppHeader.vue"
 import LoadingOverlay from "@/components/layout/LoadingOverlay.vue"
@@ -23,7 +23,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useToast } from "@/composables/useToast"
-import type { ComputeBackendStatus, ComputeDevicesResponse, ModelInfo, ProcessingConfig } from "@/types/mixer"
+import type { AudioInputScan, ComputeBackendStatus, ComputeDevicesResponse, ModelInfo, ProcessingConfig } from "@/types/mixer"
 
 const router = useRouter()
 const { pushToast } = useToast()
@@ -41,6 +41,8 @@ const loadingModels = ref(true)
 const devices = ref<ComputeDevicesResponse | null>(null)
 const loadingDevices = ref(false)
 const deviceError = ref("")
+const audioScan = ref<AudioInputScan | null>(null)
+const scanningInput = ref(false)
 const actualInferenceDevice = ref("尚未开始推理")
 const actualInferenceDeviceType = ref("unknown")
 const processing = ref(false)
@@ -195,6 +197,35 @@ async function handleBrowse(type: "input" | "output"): Promise<void> {
 }
 
 /**
+ * Clear stale scan results after the input folder changes.
+ */
+function onInputDirectoryChange(): void {
+  audioScan.value = null
+  refreshStatus()
+}
+
+/** Read audio-channel metadata without decoding whole files. */
+async function handleScanInput(): Promise<void> {
+  if (!config.inputDir.trim() || scanningInput.value) return
+  scanningInput.value = true
+  try {
+    audioScan.value = await scanInputAudio(config.inputDir)
+    const multi = audioScan.value.multichannel_files.length
+    const unknown = audioScan.value.unknown_files.length
+    statusVariant.value = multi || unknown ? "muted" : "success"
+    statusMessage.value = multi || unknown
+      ? `扫描完成：${audioScan.value.total_files} 个文件，${multi} 个多声道，${unknown} 个声道数未知；启动时需要确认。`
+      : `扫描完成：${audioScan.value.total_files} 个文件，全部为单/双声道。`
+  } catch (error) {
+    audioScan.value = null
+    statusVariant.value = "error"
+    statusMessage.value = error instanceof Error ? error.message : "输入音轨扫描失败"
+  } finally {
+    scanningInput.value = false
+  }
+}
+
+/**
  * 轮询分离处理状态。
  * Poll separation processing status.
  *
@@ -232,6 +263,7 @@ async function pollProcessing(): Promise<void> {
   } catch (error) {
     processingDetail.value = error instanceof Error ? error.message : "状态查询失败"
   }
+  if (data?.performance_summary) processingDetail.value = data.performance_summary
 
   pollTimer = window.setTimeout(pollProcessing, 600)
 }
@@ -254,7 +286,34 @@ async function handleStart(): Promise<void> {
   actualInferenceDeviceType.value = "unknown"
 
   try {
-    await startProcessing({ ...config })
+    let result = await startProcessing({ ...config, confirm_multichannel: false })
+    if (result.status === "confirmation_required") {
+      const scan = result.scan
+      const multi = scan?.multichannel_files ?? []
+      const unknown = scan?.unknown_files ?? []
+      const examples = [
+        ...multi.slice(0, 6).map((track) => `• ${track.name}: ${track.channel_layout || `${track.channels} 声道`}`),
+        ...unknown.slice(0, 3).map((track) => `• ${track.name}: 声道数未知`),
+      ].join("\\n")
+      const prompt = [
+        "检测到多声道或无法识别声道数的输入音轨。",
+        `多声道文件：${multi.length}；声道数未知：${unknown.length}`,
+        "",
+        examples,
+        "",
+        "继续后会保留并处理原始音轨的全部声道，不会自动下混。",
+        "6 声道约有双声道 3 倍、8 声道约 4 倍的声道处理量。",
+        "确定继续吗？",
+      ].join("\\n")
+      if (!window.confirm(prompt)) {
+        processing.value = false
+        statusVariant.value = "muted"
+        statusMessage.value = "已取消；没有启动分离任务。"
+        return
+      }
+      result = await startProcessing({ ...config, confirm_multichannel: true })
+    }
+    if (result.status !== "ok") throw new Error(result.error || "处理任务启动失败")
     await pollProcessing()
   } catch (error) {
     processing.value = false
@@ -455,7 +514,7 @@ onBeforeUnmount(() => {
               label="输入目录（音频文件所在目录）"
               :browsing="browsing.input"
               @browse="handleBrowse('input')"
-              @update:model-value="refreshStatus"
+              @update:model-value="onInputDirectoryChange"
             />
             <DirectoryField
               id="outputDir"
@@ -465,6 +524,35 @@ onBeforeUnmount(() => {
               @browse="handleBrowse('output')"
               @update:model-value="refreshStatus"
             />
+          </CardContent>
+        </Card>
+
+        <Card class="bg-card/75">
+          <CardHeader class="pb-3">
+            <div class="flex items-center justify-between gap-3">
+              <div>
+                <CardTitle class="flex items-center gap-2"><AudioWaveform class="size-5 text-primary" />输入音轨预检</CardTitle>
+                <p class="mt-1 text-xs text-muted-foreground">只读取声道数/采样率/时长元数据，不解码完整音频</p>
+              </div>
+              <Button variant="outline" size="sm" :disabled="scanningInput || !config.inputDir.trim()" @click="handleScanInput">
+                <RefreshCw class="size-4" :class="{ 'animate-spin': scanningInput }" />
+                {{ scanningInput ? "扫描中" : "扫描输入音轨" }}
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent v-if="audioScan" class="space-y-2">
+            <p class="text-sm">共 {{ audioScan.total_files }} 个文件；单/双声道 {{ audioScan.mono_or_stereo_files }} 个；多声道 {{ audioScan.multichannel_files.length }} 个；未知 {{ audioScan.unknown_files.length }} 个。</p>
+            <Alert v-if="audioScan.multichannel_files.length || audioScan.unknown_files.length" class="border-amber-500/40 bg-amber-950/20">
+              <CircleAlert class="mt-0.5" />
+              <AlertDescription>多声道输入会逐声道送入模型，不会自动下混；开始任务时还会再次要求确认。</AlertDescription>
+            </Alert>
+            <div v-for="track in [...audioScan.multichannel_files, ...audioScan.unknown_files].slice(0, 8)" :key="track.name" class="flex flex-wrap justify-between gap-2 rounded-lg border border-border/70 px-3 py-2 text-xs">
+              <span class="break-all">{{ track.name }}</span>
+              <span class="text-muted-foreground">{{ track.channels ? (track.channel_layout || `${track.channels} 声道`) : "声道数未知" }}</span>
+            </div>
+          </CardContent>
+          <CardContent v-else class="pt-0 text-xs text-muted-foreground">
+            选择输入目录后可以先扫描；点击开始处理时也会自动检查。
           </CardContent>
         </Card>
 

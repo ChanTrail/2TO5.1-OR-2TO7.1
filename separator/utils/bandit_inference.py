@@ -13,6 +13,8 @@ outside the cropped region to avoid wasted computation in the reference implemen
 from __future__ import annotations
 
 import math
+import os
+import time
 from dataclasses import dataclass
 from typing import Any, Dict, Tuple
 
@@ -79,11 +81,15 @@ def _inference_geometry(config: Any) -> Tuple[int, int, int]:
     hop_size = int(getattr(config.inference, "hop_size", 0) or 0)
 
     if hop_size <= 0:
-        # 兼容旧版 mvsepless 配置：num_overlap=N 表示 step=chunk/N。
-        # Compatible with legacy mvsepless configs: num_overlap=N means step=chunk/N.
         num_overlap = max(1, int(getattr(config.inference, "num_overlap", 8) or 8))
         hop_size = chunk_size // num_overlap
-
+    hop_seconds_override = os.environ.get("SURROUND_BANDIT_HOP_SECONDS", "").strip()
+    if hop_seconds_override:
+        seconds = float(hop_seconds_override)
+        if seconds <= 0:
+            raise ValueError("SURROUND_BANDIT_HOP_SECONDS must be greater than zero")
+        sample_rate = int(getattr(config.audio, "sample_rate", 48000) or 48000)
+        hop_size = int(round(seconds * sample_rate))
     batch_size = max(1, int(getattr(config.inference, "batch_size", 1) or 1))
 
     if chunk_size <= 0:
@@ -320,6 +326,7 @@ def demix_bandit_v2(
     n_channels, n_samples = (int(mix_tensor.shape[0]), int(mix_tensor.shape[1]))
     chunk_size, hop_size, batch_size = _inference_geometry(config)
     plan = _build_inference_plan(n_samples, chunk_size, hop_size)
+    setup_started = time.perf_counter()
 
     padded = _pad_with_reflect_fallback(mix_tensor, plan.front_pad, plan.right_pad)
     if int(padded.shape[-1]) != plan.padded_samples:
@@ -341,51 +348,42 @@ def demix_bandit_v2(
     result = torch.zeros((len(stems), n_channels, plan.padded_samples), dtype=torch.float32)
     window_sum = torch.zeros(plan.padded_samples, dtype=torch.float32)
 
-    # Inference AMP can be configured independently from training AMP.
-    # If inference.use_amp is absent, preserve the previous training.use_amp fallback.
     inference_config = getattr(config, "inference", None)
-    inference_amp = getattr(
-        inference_config,
-        "use_amp",
-        getattr(config.training, "use_amp", True),
-    )
-    use_amp = bool(inference_amp) and device.type in ("cuda", "xpu")
-
-    use_xpu_gru_precompute = bool(
-        getattr(inference_config, "xpu_gru_precompute", False)
-    )
+    inference_amp = getattr(inference_config, "use_amp", getattr(config.training, "use_amp", True))
+    use_xpu_gru_precompute = bool(getattr(inference_config, "xpu_gru_precompute", False))
+    use_amp = bool(getattr(inference_config, "xpu_use_amp", inference_amp)) if device.type == "xpu" else bool(inference_amp) and device.type == "cuda"
 
     if use_xpu_gru_precompute:
         fallback_reason = None
-
         if device.type != "xpu":
-            fallback_reason = (
-                "the selected inference device is not an Intel XPU"
-            )
-        elif use_amp:
-            fallback_reason = (
-                "XPU GRU precomputation currently requires FP32 inference; "
-                "set inference.use_amp: false to enable it"
-            )
+            fallback_reason = "the selected inference device is not an Intel XPU"
         elif not xpu_gru_precompute_backend_available():
-            fallback_reason = (
-                "the tested PyTorch 2.8.0 XPU runtime or fused GRU cell "
-                "operator is unavailable"
-            )
-
-        if fallback_reason is not None:
+            fallback_reason = "the tested PyTorch 2.8.0 XPU runtime/fused GRU operator is unavailable"
+        if fallback_reason:
             warnings.warn(
-                "inference.xpu_gru_precompute was requested but will be "
-                "disabled for this inference run: "
-                f"{fallback_reason}. Native GRU will be used.",
-                RuntimeWarning,
-                stacklevel=2,
+                f"xpu_gru_precompute disabled: {fallback_reason}. Configured AMP policy will be used.",
+                RuntimeWarning, stacklevel=2,
             )
             use_xpu_gru_precompute = False
+        else:
+            use_amp = False
+            print("[PERF] XPU GRU precompute=enabled precision=FP32; autocast disabled")
 
-    amp_context = get_autocast_context(device, enabled=use_amp)
+    amp_dtype = torch.float16
+    if device.type == "xpu":
+        dtype_name = str(getattr(inference_config, "xpu_amp_dtype", "float16")).lower()
+        if dtype_name == "bfloat16":
+            amp_dtype = torch.bfloat16
+        elif dtype_name != "float16":
+            warnings.warn(f"Unknown xpu_amp_dtype={dtype_name!r}; falling back to float16", RuntimeWarning)
+
+    amp_context = get_autocast_context(device, enabled=use_amp, dtype=amp_dtype)
+    setup_seconds = time.perf_counter() - setup_started
     frame_iter = range(0, n_selected_frames, batch_size)
-    progress = tqdm(frame_iter, desc="Bandit v2 chunks", leave=False) if pbar else frame_iter
+    progress = tqdm(frame_iter, desc="Separation chunks", leave=False) if pbar else frame_iter
+    forward_copy_seconds = 0.0
+    overlap_add_seconds = 0.0
+    inference_started = time.perf_counter()
 
     with (
         xpu_gru_precompute_context(enabled=use_xpu_gru_precompute),
@@ -394,17 +392,34 @@ def demix_bandit_v2(
     ):
         for batch_start in progress:
             batch_end = min(batch_start + batch_size, n_selected_frames)
+            forward_started = time.perf_counter()
             batch = selected_frames[batch_start:batch_end].to(device, non_blocking=True)
             output = model(batch)
             expected_shape = (batch_end - batch_start, len(stems), n_channels, chunk_size)
             _validate_model_output(output, expected_shape)
-
             output_cpu = output.detach().float().cpu()
+            forward_copy_seconds += time.perf_counter() - forward_started
+
+            overlap_started = time.perf_counter()
             for local_index in range(batch_end - batch_start):
                 frame_index = first_frame + batch_start + local_index
                 frame_start = frame_index * hop_size
                 frame_end = frame_start + chunk_size
                 result[..., frame_start:frame_end] += output_cpu[local_index] * window
                 window_sum[frame_start:frame_end] += window
+            overlap_add_seconds += time.perf_counter() - overlap_started
 
+    inference_seconds = time.perf_counter() - inference_started
+    sample_rate = float(getattr(config.audio, "sample_rate", 48000) or 48000)
+    duration_seconds = n_samples / sample_rate
+    realtime_factor = inference_seconds / duration_seconds if duration_seconds > 0 else 0.0
+    print(
+        "[PERF] "
+        f"engine={getattr(config, 'cls', 'DnR')} channels={n_channels} frames={n_selected_frames} "
+        f"chunk_s={chunk_size / sample_rate:.2f} hop_s={hop_size / sample_rate:.2f} "
+        f"batch={batch_size} amp={use_amp} amp_dtype={amp_dtype} "
+        f"gru_precompute={use_xpu_gru_precompute} setup_s={setup_seconds:.3f} "
+        f"forward_copy_s={forward_copy_seconds:.3f} overlap_add_s={overlap_add_seconds:.3f} "
+        f"inference_s={inference_seconds:.3f} realtime_factor={realtime_factor:.3f}x"
+    )
     return _crop_and_package_results(result, window_sum, plan, n_samples, stems)

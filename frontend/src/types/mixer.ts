@@ -52,6 +52,41 @@ export interface ProcessingConfig {
   outputDir: string
 }
 
+/** 单个 PyTorch 计算后端的检测结果 / Status for one PyTorch compute backend */
+export interface ComputeBackendStatus {
+  /** 后端是否有可用设备 / Whether the backend has an available device */
+  available: boolean
+  /** 检测到的设备数量 / Number of detected devices */
+  device_count: number
+  /** 首个设备名称 / Name of the first device */
+  device_name: string | null
+  /** 初始化或检测错误 / Initialization or detection error */
+  error: string | null
+}
+
+/** 当前 Python/PyTorch 运行环境的计算设备 / Compute devices in the active Python/PyTorch runtime */
+export interface ComputeDevicesResponse {
+  /** PyTorch 版本 / PyTorch version */
+  pytorch_version: string
+  /** PyTorch 编译时 CUDA 版本 / CUDA build version */
+  cuda_build_version: string | null
+  /** 当前 PyTorch 是否包含 torch.xpu 接口 / Whether this PyTorch build exposes torch.xpu */
+  has_xpu_api: boolean
+  /** NVIDIA CUDA 状态 / NVIDIA CUDA status */
+  cuda: ComputeBackendStatus
+  /** Intel XPU 状态 / Intel XPU status */
+  xpu: ComputeBackendStatus
+  /** Apple MPS 状态 / Apple MPS status */
+  mps: ComputeBackendStatus
+  /** 与推理器相同优先级选出的设备 / Device selected using the inference backend priority */
+  selected_device: {
+    type: "cuda" | "xpu" | "mps" | "cpu" | string
+    name: string
+  }
+  /** 自动选择顺序 / Automatic device-selection order */
+  selection_order: string[]
+}
+
 /** 处理状态响应 / Processing-status response */
 export interface ProcessingStatusResponse {
   /** 状态标识 / Status identifier */

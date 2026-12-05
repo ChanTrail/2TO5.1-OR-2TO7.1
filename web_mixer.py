@@ -352,6 +352,89 @@ def get_models():
     return jsonify({"models": MODEL_CONFIGS, "current": mixer_session.model_choice})
 
 
+@app.route("/api/compute_devices", methods=["GET"])
+def get_compute_devices():
+    """
+    检测当前 Python/PyTorch 环境可用的计算设备。
+    Inspect compute backends available to the Python/PyTorch runtime serving this Web UI.
+
+    The selection order mirrors separator.utils.device.resolve_device:
+    CUDA -> Intel XPU -> Apple MPS -> CPU.
+    """
+    try:
+        import torch
+    except Exception as exc:  # noqa: BLE001 - expose runtime import failures to the Web UI
+        return jsonify({"error": f"无法导入 PyTorch：{type(exc).__name__}: {exc}"}), 503
+
+    def inspect_backend(backend, backend_label):
+        info = {
+            "available": False,
+            "device_count": 0,
+            "device_name": None,
+            "error": None,
+        }
+        if backend is None:
+            info["error"] = "当前 PyTorch 构建未提供此后端接口"
+            return info
+
+        try:
+            if not bool(backend.is_available()):
+                return info
+
+            count_getter = getattr(backend, "device_count", None)
+            device_count = int(count_getter()) if callable(count_getter) else 1
+            if device_count <= 0:
+                info["error"] = "后端报告可用，但没有检测到设备"
+                return info
+
+            name_getter = getattr(backend, "get_device_name", None)
+            device_name = str(name_getter(0)) if callable(name_getter) else backend_label
+            info.update(
+                {
+                    "available": True,
+                    "device_count": device_count,
+                    "device_name": device_name,
+                }
+            )
+        except Exception as exc:  # noqa: BLE001 - driver/runtime errors should be visible
+            info["error"] = f"{type(exc).__name__}: {exc}"
+
+        return info
+
+    cuda_info = inspect_backend(getattr(torch, "cuda", None), "CUDA")
+    xpu_info = inspect_backend(getattr(torch, "xpu", None), "Intel XPU")
+    mps_backend = getattr(getattr(torch, "backends", None), "mps", None)
+    mps_info = inspect_backend(mps_backend, "Apple Metal Performance Shaders")
+
+    selected_type = "cpu"
+    selected_name = "CPU"
+    for backend_type, backend_info, backend_label in (
+        ("cuda", cuda_info, "NVIDIA CUDA"),
+        ("xpu", xpu_info, "Intel XPU"),
+        ("mps", mps_info, "Apple MPS"),
+    ):
+        if backend_info["available"]:
+            selected_type = backend_type
+            selected_name = backend_info["device_name"] or backend_label
+            break
+
+    return jsonify(
+        {
+            "pytorch_version": str(torch.__version__),
+            "cuda_build_version": getattr(torch.version, "cuda", None),
+            "has_xpu_api": getattr(torch, "xpu", None) is not None,
+            "cuda": cuda_info,
+            "xpu": xpu_info,
+            "mps": mps_info,
+            "selected_device": {
+                "type": selected_type,
+                "name": selected_name,
+            },
+            "selection_order": ["CUDA", "Intel XPU", "Apple MPS", "CPU"],
+        }
+    )
+
+
 @app.route("/api/models", methods=["POST"])
 def set_model():
     """设置当前使用的模型"""

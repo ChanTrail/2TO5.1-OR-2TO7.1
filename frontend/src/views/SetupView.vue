@@ -9,10 +9,10 @@
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue"
 import type { Component } from "vue"
-import { AudioWaveform, CircleAlert, CircleCheck, Clapperboard, Cpu, FolderOpen, Gauge, Gpu, Info, Music, Rocket, Waypoints } from "@lucide/vue"
+import { AudioWaveform, CircleAlert, CircleCheck, Clapperboard, Cpu, FolderOpen, Gauge, Gpu, Info, Music, RefreshCw, Rocket, Waypoints } from "@lucide/vue"
 import { useRouter } from "vue-router"
 
-import { browseDirectory, fetchModels, fetchProcessingStatus, startProcessing } from "@/api/mixer"
+import { browseDirectory, fetchComputeDevices, fetchModels, fetchProcessingStatus, startProcessing } from "@/api/mixer"
 import AppFooter from "@/components/layout/AppFooter.vue"
 import AppHeader from "@/components/layout/AppHeader.vue"
 import LoadingOverlay from "@/components/layout/LoadingOverlay.vue"
@@ -23,7 +23,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useToast } from "@/composables/useToast"
-import type { ModelInfo, ProcessingConfig } from "@/types/mixer"
+import type { ComputeBackendStatus, ComputeDevicesResponse, ModelInfo, ProcessingConfig } from "@/types/mixer"
 
 const router = useRouter()
 const { pushToast } = useToast()
@@ -38,6 +38,9 @@ const config = reactive<ProcessingConfig>({
 
 const models = ref<ModelInfo[]>([])
 const loadingModels = ref(true)
+const devices = ref<ComputeDevicesResponse | null>(null)
+const loadingDevices = ref(false)
+const deviceError = ref("")
 const processing = ref(false)
 const processingText = ref("正在处理...")
 const processingProgress = ref<number | null>(null)
@@ -60,9 +63,33 @@ const statusIcon = computed<Component>(() => {
   return Info
 })
 
+const selectedDeviceTitle = computed(() => {
+  switch (devices.value?.selected_device.type) {
+    case "cuda":
+      return "NVIDIA CUDA"
+    case "xpu":
+      return "Intel XPU"
+    case "mps":
+      return "Apple MPS"
+    case "cpu":
+      return "CPU 回退"
+    default:
+      return "等待检测"
+  }
+})
+
+function describeBackend(backend: ComputeBackendStatus, label: string): string {
+  if (backend.available) {
+    const count = backend.device_count > 1 ? ` · ${backend.device_count} 台设备` : ""
+    return `${backend.device_name || label}${count}`
+  }
+  if (backend.error) return `检测提示：${backend.error}`
+  return "未检测到可用设备"
+}
+
 const hardwareOptions = [
-  { value: "1", icon: Gpu, title: "GPU", description: "3G 以上显存推荐" },
-  { value: "2", icon: Cpu, title: "CPU", description: "无显卡时使用" },
+  { value: "1", icon: Gpu, title: "GPU（自动）", description: "优先 CUDA，其次 Intel XPU" },
+  { value: "2", icon: Cpu, title: "CPU", description: "强制使用 CPU，不调用显卡" },
 ]
 
 const channelOptions = [
@@ -121,6 +148,23 @@ async function loadModels(): Promise<void> {
     statusVariant.value = "error"
   } finally {
     loadingModels.value = false
+  }
+}
+
+/**
+ * 检测 WebUI 当前 Python/PyTorch 环境中的计算设备。
+ * Inspect compute devices from the same Python/PyTorch runtime that processes audio.
+ */
+async function loadComputeDevices(): Promise<void> {
+  loadingDevices.value = true
+  deviceError.value = ""
+  try {
+    devices.value = await fetchComputeDevices()
+  } catch (error) {
+    devices.value = null
+    deviceError.value = error instanceof Error ? error.message : "计算设备检测失败"
+  } finally {
+    loadingDevices.value = false
   }
 }
 
@@ -213,7 +257,10 @@ async function handleStart(): Promise<void> {
   }
 }
 
-onMounted(loadModels)
+onMounted(() => {
+  void loadModels()
+  void loadComputeDevices()
+})
 onBeforeUnmount(() => {
   if (pollTimer !== undefined) window.clearTimeout(pollTimer)
 })
@@ -237,6 +284,75 @@ onBeforeUnmount(() => {
               :selected="config.hardware === option.value"
               @select="config.hardware = option.value"
             />
+          </CardContent>
+        </Card>
+
+        <Card class="bg-card/75">
+          <CardHeader class="pb-3">
+            <div class="flex items-center justify-between gap-3">
+              <div class="space-y-1">
+                <CardTitle class="flex items-center gap-2"><Gpu class="size-5 text-primary" />运行环境检测</CardTitle>
+                <p class="text-xs text-muted-foreground">直接读取当前 WebUI 使用的 Python / PyTorch 环境</p>
+              </div>
+              <Button variant="ghost" size="sm" :disabled="loadingDevices" @click="loadComputeDevices">
+                <RefreshCw class="size-4" :class="{ 'animate-spin': loadingDevices }" />
+                重新检测
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent class="space-y-3">
+            <Skeleton v-if="loadingDevices && !devices" class="h-28 rounded-xl" />
+            <Alert v-else-if="deviceError" class="border-destructive/50 bg-destructive/10">
+              <CircleAlert class="mt-0.5" />
+              <AlertDescription>设备状态读取失败：{{ deviceError }}</AlertDescription>
+            </Alert>
+            <template v-else-if="devices">
+              <div
+                class="rounded-xl border p-4"
+                :class="config.hardware === '1' && devices.selected_device.type === 'cpu'
+                  ? 'border-amber-500/40 bg-amber-950/25'
+                  : 'border-primary/30 bg-primary/5'"
+              >
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="text-sm text-muted-foreground">当前自动选择的推理设备</span>
+                  <span class="text-base font-semibold">{{ selectedDeviceTitle }}</span>
+                </div>
+                <p class="mt-1 break-words text-sm">{{ devices.selected_device.name }}</p>
+                <p class="mt-2 text-xs text-muted-foreground">PyTorch {{ devices.pytorch_version }}</p>
+              </div>
+
+              <div class="grid gap-2 sm:grid-cols-2">
+                <div class="rounded-lg border border-border/70 bg-background/30 p-3">
+                  <p class="text-xs font-medium text-muted-foreground">NVIDIA CUDA</p>
+                  <p class="mt-1 break-words text-sm">{{ describeBackend(devices.cuda, "CUDA") }}</p>
+                </div>
+                <div class="rounded-lg border border-border/70 bg-background/30 p-3">
+                  <p class="text-xs font-medium text-muted-foreground">Intel XPU</p>
+                  <p class="mt-1 break-words text-sm">{{ describeBackend(devices.xpu, "Intel XPU") }}</p>
+                </div>
+              </div>
+
+              <Alert v-if="config.hardware === '2'" class="border-amber-500/40 bg-amber-950/25 text-amber-100">
+                <Info class="mt-0.5" />
+                <AlertDescription>当前选择了 CPU 模式，即使检测到显卡，分离任务也会被强制交给 CPU。</AlertDescription>
+              </Alert>
+              <Alert v-else-if="devices.selected_device.type === 'cpu'" class="border-amber-500/40 bg-amber-950/25 text-amber-100">
+                <CircleAlert class="mt-0.5" />
+                <AlertDescription>GPU 自动模式没有找到可用的 CUDA、Intel XPU 或 MPS 设备，推理器将回退到 CPU。请检查显卡驱动及 PyTorch 运行环境。</AlertDescription>
+              </Alert>
+              <Alert v-else-if="devices.selected_device.type === 'xpu'" class="border-emerald-500/40 bg-emerald-950/25 text-emerald-100">
+                <CircleCheck class="mt-0.5" />
+                <AlertDescription>已检测到 Intel XPU：{{ devices.selected_device.name }}。GPU 自动模式会使用该设备进行分离。</AlertDescription>
+              </Alert>
+              <Alert v-else class="border-emerald-500/40 bg-emerald-950/25 text-emerald-100">
+                <CircleCheck class="mt-0.5" />
+                <AlertDescription>已检测到可用加速设备：{{ devices.selected_device.name }}。GPU 自动模式将优先使用此设备。</AlertDescription>
+              </Alert>
+
+              <p class="text-xs leading-relaxed text-muted-foreground">
+                自动选择顺序与推理器一致：CUDA → Intel XPU → Apple MPS → CPU。若前面的设备不可用，会继续尝试下一种；全部不可用时才回退 CPU。
+              </p>
+            </template>
           </CardContent>
         </Card>
 

@@ -246,6 +246,9 @@ async function pollProcessing(): Promise<void> {
       processingProgress.value = null
       processingDetail.value = data.progress || ""
     }
+    if (data.performance_summary) {
+      processingDetail.value = data.performance_summary
+    }
 
     if (data.status === "ready") {
       processing.value = false
@@ -263,7 +266,6 @@ async function pollProcessing(): Promise<void> {
   } catch (error) {
     processingDetail.value = error instanceof Error ? error.message : "状态查询失败"
   }
-  if (data?.performance_summary) processingDetail.value = data.performance_summary
 
   pollTimer = window.setTimeout(pollProcessing, 600)
 }
@@ -294,7 +296,7 @@ async function handleStart(): Promise<void> {
       const examples = [
         ...multi.slice(0, 6).map((track) => `• ${track.name}: ${track.channel_layout || `${track.channels} 声道`}`),
         ...unknown.slice(0, 3).map((track) => `• ${track.name}: 声道数未知`),
-      ].join("\\n")
+      ].join("\n")
       const prompt = [
         "检测到多声道或无法识别声道数的输入音轨。",
         `多声道文件：${multi.length}；声道数未知：${unknown.length}`,
@@ -304,7 +306,7 @@ async function handleStart(): Promise<void> {
         "继续后会保留并处理原始音轨的全部声道，不会自动下混。",
         "6 声道约有双声道 3 倍、8 声道约 4 倍的声道处理量。",
         "确定继续吗？",
-      ].join("\\n")
+      ].join("\n")
       if (!window.confirm(prompt)) {
         processing.value = false
         statusVariant.value = "muted"

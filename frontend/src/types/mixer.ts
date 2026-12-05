@@ -104,6 +104,9 @@ export interface ProcessingStatusResponse {
   error: string
   /** 失败文件列表 / Failed file list */
   failed_files: string[]
+  /** 推理子进程实际报告的设备 / Device reported by the inference subprocess */
+  runtime_device?: string
+  runtime_device_type?: string
 }
 
 /** 声道路由源 / Channel routing source */

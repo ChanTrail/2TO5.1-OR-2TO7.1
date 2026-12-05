@@ -1,8 +1,8 @@
 # Windows Release 便携包工作流 / Windows Release portable package workflow
-# 由 CI 在 Release 发布或 master 语法检查成功后自动调用，也可通过 workflow_dispatch 手动触发。
+# 由 CI 在 Release 发布或 master 版本变化且语法检查成功后自动调用，也可通过 workflow_dispatch 手动触发。
 # Build an extraction-ready 7z volume set containing the complete CUDA Python runtime,
 # Vue frontend, FFmpeg, and all model weights. CI dispatches it after release publication or
-# successful master syntax checks, and maintainers can also run it manually through workflow_dispatch.
+# successful master syntax checks with an application-version change, and maintainers can also run it manually through workflow_dispatch.
 name: Release Windows Portable
 
 on:
@@ -21,8 +21,8 @@ on:
 permissions:
   contents: write
 
-# 同一标签只保留最新打包任务，避免连续 master 推送时排队构建过期产物。
-# Keep only the newest packaging run for a tag so consecutive master pushes do not queue stale builds.
+# 同一标签只保留最新打包任务，避免重复分派或手动重试时排队构建过期产物。
+# Keep only the newest packaging run for a tag so repeated dispatches or manual retries do not queue stale builds.
 concurrency:
   group: release-windows-${{ inputs.release_tag }}
   cancel-in-progress: true

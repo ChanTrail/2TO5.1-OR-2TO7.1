@@ -1,6 +1,6 @@
-# 项目持续集成工作流：仅执行语法检查，不运行测试或功能验证；Release 发布或 master CI 成功会自动唤起打包工作流。
+# 项目持续集成工作流：仅执行语法检查，不运行测试或功能验证；Release 发布或 master 版本变化且 CI 成功时会唤起打包工作流。
 # Project continuous-integration workflow: run syntax checks only; no tests or functional validation.
-# A successful CI run for a published release or the master branch automatically dispatches packaging.
+# Packaging is dispatched after a published release or after successful master CI when the application version changes.
 name: CI
 
 on:
@@ -115,21 +115,29 @@ jobs:
     needs:
       - python-yaml-syntax
       - frontend-syntax
-    # Release 发布后唤起打包；默认分支 master 的每次 CI 成功也会更新对应版本 Release。
-    # Dispatch packaging after a release is published; every successful CI run on the default master
-    # branch also updates the Release for the version declared in main.py.
+    # Release 发布后唤起打包；默认分支 master 只有在 main.py 版本变化时才会更新对应版本 Release。
+    # Dispatch packaging after a release is published; on the default master branch, packaging is
+    # dispatched only when the version declared in main.py changes.
     if: github.event_name == 'release' || (github.event_name == 'push' && github.ref_name == github.event.repository.default_branch)
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # 需要读取推送前的 main.py，才能判断应用版本是否变化。
+          # The pre-push main.py is required to detect whether the application version changed.
+          fetch-depth: 0
 
-      # Release 事件使用 Release 标签；master CI 使用 main.py 中的当前版本作为滚动 Release 标签。
-      # Release events use the release tag; master CI uses the current version in main.py
-      # as the rolling Release tag.
-      - name: Resolve release tag and source SHA
+      # Release 事件使用 Release 标签；master CI 解析 main.py 当前版本，并与推送前版本比较。
+      # Release events use the release tag; master CI resolves the current version in main.py
+      # and compares it with the pre-push version.
+      - name: Resolve release tag, source SHA, and version change
+        id: resolve
         shell: pwsh
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
         run: |
+          $currentVersion = $null
           $releaseTag = if ($env:GITHUB_EVENT_NAME -eq "release") {
             "${{ github.event.release.tag_name }}"
           }
@@ -139,16 +147,49 @@ jobs:
             if (-not $versionMatch.Success) {
               throw "无法从 main.py 解析版本号 / Unable to parse the version from main.py"
             }
-            "v$($versionMatch.Groups[1].Value)"
+            $currentVersion = $versionMatch.Groups[1].Value
+            "v$currentVersion"
           }
           if ($releaseTag -notmatch "^v\d+\.\d+\.\d+$") {
             throw "Release 标签必须为 vX.Y.Z / The release tag must use the vX.Y.Z format: $releaseTag"
           }
+
+          $shouldDispatch = "true"
+          if ($env:GITHUB_EVENT_NAME -eq "push") {
+            $beforeSha = "$env:BEFORE_SHA".Trim()
+            if ([string]::IsNullOrWhiteSpace($beforeSha) -or $beforeSha -match "^0{40}$") {
+              Write-Host "推送事件没有可比较的先前提交，按版本变化处理 / The push event has no comparable previous commit; treating the version as changed."
+            }
+            else {
+              if ($beforeSha -notmatch "^[0-9a-f]{40}$") {
+                throw "推送前提交 SHA 无效 / The pre-push commit SHA is invalid: $beforeSha"
+              }
+              $previousMainLines = git show "${beforeSha}:main.py" 2>$null
+              if ($LASTEXITCODE -ne 0) {
+                throw "无法读取推送前的 main.py / Unable to read the pre-push main.py from $beforeSha"
+              }
+              $previousMainText = $previousMainLines -join "`n"
+              $previousVersionMatch = [regex]::Match($previousMainText, "v(\d+\.\d+\.\d+)")
+              if (-not $previousVersionMatch.Success) {
+                throw "无法从推送前的 main.py 解析版本号 / Unable to parse the version from the pre-push main.py"
+              }
+              $previousVersion = $previousVersionMatch.Groups[1].Value
+              if ($previousVersion -eq $currentVersion) {
+                $shouldDispatch = "false"
+              }
+              Write-Host "版本检查：推送前=v$previousVersion；当前=v$currentVersion；分派=$shouldDispatch / Version check: previous=v$previousVersion; current=v$currentVersion; dispatch=$shouldDispatch"
+            }
+          }
+
           "RELEASE_TAG=$releaseTag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "RELEASE_SHA=$env:GITHUB_SHA" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "should_dispatch=$shouldDispatch" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Host "Release tag: $releaseTag; source SHA: $env:GITHUB_SHA"
 
       - name: Dispatch Windows release workflow
+        # 只有 Release 事件或 master 版本变化时才分派打包；普通 master 提交仅保留 CI 检查。
+        # Packaging is dispatched only for release events or master version changes; ordinary master commits run CI only.
+        if: steps.resolve.outputs.should_dispatch == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

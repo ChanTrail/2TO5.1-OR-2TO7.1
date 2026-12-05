@@ -252,16 +252,14 @@ function Copy-SourceTree {
 
     $topLevelFiles = @(
         ".flake8",
-        "envInstall.bat",
-        "environment.yml",
         "LICENSE",
         "main.py",
         "models.yaml",
         "pyproject.toml",
         "README.en.md",
         "README.md",
-        "requirements-dev.txt",
-        "requirements.txt",
+        "environment-xpu.yml",
+        "requirements-xpu.txt",
         "start.bat",
         "web_mixer.py"
     )

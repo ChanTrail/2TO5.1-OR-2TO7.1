@@ -1,28 +1,40 @@
 @echo off
 chcp 65001 >nul
 setlocal EnableExtensions
+set "PYTHONUTF8=1"
 
-REM 立体声转 5.1/7.1 混音工具启动脚本 / Stereo to 5.1/7.1 mixer startup script
-REM 优先使用项目内 Conda 环境，兼容旧版内置 Python 目录。
-REM Prefer the project-local Conda environment while remaining compatible with the legacy bundled Python directory.
+REM Stereo to 5.1/7.1 mixer launcher
+REM Prefer Intel XPU portable environment, then CUDA/source or legacy Python.
 
 set "ROOT=%~dp0"
+set "XPU_ENV=%ROOT%.conda-xpu"
 set "CONDA_ENV=%ROOT%.conda"
 set "PYTHON_EXE="
+set "RUNTIME_ENV="
 
-if exist "%CONDA_ENV%\python.exe" (
+if exist "%XPU_ENV%\python.exe" (
+    set "PYTHON_EXE=%XPU_ENV%\python.exe"
+    set "RUNTIME_ENV=%XPU_ENV%"
+) else if exist "%CONDA_ENV%\python.exe" (
     set "PYTHON_EXE=%CONDA_ENV%\python.exe"
-    REM 将 Conda 环境及 FFmpeg 所在目录加入 PATH / Add the Conda environment and FFmpeg directory to PATH
-    set "PATH=%CONDA_ENV%;%CONDA_ENV%\Library\bin;%CONDA_ENV%\Scripts;%PATH%"
+    set "RUNTIME_ENV=%CONDA_ENV%"
 ) else if exist "%ROOT%Python\python.exe" (
     set "PYTHON_EXE=%ROOT%Python\python.exe"
-    REM 兼容旧版整合包 / Compatibility with legacy portable packages
-    set "PATH=%ROOT%Python;%ROOT%Python\Library\bin;%ROOT%Python\Scripts;%PATH%"
+    set "RUNTIME_ENV=%ROOT%Python"
 ) else (
-    echo 未找到可用的 Python 环境。请先运行 envInstall.bat 安装环境。
-    echo No usable Python environment was found. Run envInstall.bat first.
+    echo 未找到可用的 Python 环境。请检查环境是否完整。
+    echo No usable Python environment was found. Check that the environment is complete.
     pause
     exit /b 1
+)
+
+set "PATH=%RUNTIME_ENV%;%RUNTIME_ENV%\Library\bin;%RUNTIME_ENV%\Scripts;%PATH%"
+
+echo 使用 Python / Using Python: "%PYTHON_EXE%"
+echo 检查计算设备 / Checking compute backend...
+"%PYTHON_EXE%" -X utf8 -c "import torch; x=getattr(torch,'xpu',None); ok=bool(x is not None and x.is_available()); print('PyTorch:',torch.__version__); print('CUDA available:',torch.cuda.is_available()); print('Intel XPU:',x.get_device_name(0) if ok else 'Unavailable (CPU fallback if no other accelerator)')"
+if errorlevel 1 (
+    echo [WARN] Unable to query accelerator status. The application will still try to start.
 )
 
 if not exist "%ROOT%frontend\dist\index.html" (
@@ -41,7 +53,6 @@ if not exist "%ROOT%frontend\dist\index.html" (
     if errorlevel 1 goto error
 )
 
-echo 使用 Python / Using Python: "%PYTHON_EXE%"
 "%PYTHON_EXE%" -X utf8 "%ROOT%main.py" %*
 if errorlevel 1 goto error
 

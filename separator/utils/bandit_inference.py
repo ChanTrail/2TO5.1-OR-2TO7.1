@@ -24,10 +24,20 @@ from torch.nn import functional as F
 from tqdm.auto import tqdm
 
 from .device import get_autocast_context
-from ..models.bandit_v2.xpu_gru import (
-    xpu_gru_precompute_backend_available,
-    xpu_gru_precompute_context,
-)
+
+# separator/inference.py adds the separator directory to sys.path and imports
+# this module as "utils.bandit_inference". In that mode, "..models" would climb
+# above the top-level package. Keep compatibility with package-style imports too.
+if __package__ == "utils":
+    from models.bandit_v2.xpu_gru import (
+        xpu_gru_precompute_backend_available,
+        xpu_gru_precompute_context,
+    )
+else:
+    from ..models.bandit_v2.xpu_gru import (
+        xpu_gru_precompute_backend_available,
+        xpu_gru_precompute_context,
+    )
 
 
 @dataclass(frozen=True)

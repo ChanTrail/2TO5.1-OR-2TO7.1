@@ -14,8 +14,8 @@ function Write-PortableReadme {
         在便携包根目录写入使用说明 / Write usage instructions into the portable package root.
 
     .DESCRIPTION
-        说明分卷解压、启动方式、CUDA 驱动要求与模型许可注意事项。
-        Explain multi-volume extraction, startup, CUDA driver requirements, and model license notes.
+        说明分卷解压、启动方式、Intel GPU 驱动要求与模型许可注意事项。
+        Explain multi-volume extraction, startup, Intel GPU driver requirements, and model license notes.
 
     Params：
         [string] $PackageRoot - 打包根目录 / Package root directory.
@@ -52,11 +52,13 @@ function Write-PortableReadme {
 3. input、output、temp、config 目录用于用户音频与本地配置。
    The input, output, temp, and config directories are used for user audio and local configuration.
 
-三、GPU 要求 / GPU requirements
-1. 便携环境包含 CUDA 12.9 版 PyTorch；请安装支持 CUDA 12.9 的 NVIDIA 驱动。
-   The portable environment contains PyTorch built for CUDA 12.9; install an NVIDIA driver supporting CUDA 12.9.
-2. 没有兼容 NVIDIA GPU 时仍可使用 CPU 模式，但分离速度会明显降低。
-   CPU mode remains available without a compatible NVIDIA GPU, but separation will be much slower.
+三、Intel GPU 加速 / Intel GPU acceleration
+1. 本便携包包含 PyTorch 2.8.0+xpu 与随 wheel 依赖提供的 Intel XPU 运行库；请安装受支持的 Intel Arc / Core Ultra 显卡驱动。
+   This package contains PyTorch 2.8.0+xpu and the Intel XPU runtime supplied by its wheel dependencies; install a supported Intel Arc / Core Ultra graphics driver.
+2. 无需单独安装完整 Intel oneAPI 工具包，也不需要 NVIDIA CUDA Toolkit。
+   The full Intel oneAPI toolkit and the NVIDIA CUDA Toolkit are not required.
+3. 如果系统没有可用的 Intel XPU 设备或驱动，程序会回退到 CPU；分离速度可能明显降低。
+   If no usable Intel XPU device or driver is available, the application falls back to CPU and separation may be substantially slower.
 
 四、模型许可 / Model licenses
 1. SFC-LoCoformer 权重为 CC BY-NC-SA 4.0 非商业许可，严禁商业用途。
@@ -92,12 +94,20 @@ function Test-PortablePackage {
         [string]$PackageRoot
     )
 
-    $pythonExe = Join-Path (Join-Path $PackageRoot ".conda") "python.exe"
+    $envPrefix = Join-Path $PackageRoot ".conda-xpu"
+    $pythonExe = Join-Path $envPrefix "python.exe"
     $checkScript = Join-Path (Join-Path $PackageRoot "scripts") "check_env.py"
-    Invoke-NativeCommand `
-        -FilePath $pythonExe `
-        -Arguments @("-X", "utf8", $checkScript, "--repo-root", $PackageRoot) `
-        -FailureMessage "便携包环境冒烟验证失败 / Portable package environment smoke validation failed"
+    $originalPath = $env:PATH
+    try {
+        $env:PATH = "$envPrefix;$envPrefix\Library\bin;$envPrefix\Scripts;$env:PATH"
+        Invoke-NativeCommand `
+            -FilePath $pythonExe `
+            -Arguments @("-X", "utf8", $checkScript, "--repo-root", $PackageRoot, "--require-xpu-build") `
+            -FailureMessage "便携包环境冒烟验证失败 / Portable package environment smoke validation failed"
+    }
+    finally {
+        $env:PATH = $originalPath
+    }
 }
 
 function Find-SevenZip {

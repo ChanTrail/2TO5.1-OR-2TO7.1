@@ -1,4 +1,4 @@
-﻿name: 2to51-or-2to71-xpu
+name: 2to51-or-2to71-xpu
 channels:
   - conda-forge
 dependencies:

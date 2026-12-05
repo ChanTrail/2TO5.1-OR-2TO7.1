@@ -1,19 +1,19 @@
 # Windows Release 便携包工作流 / Windows Release portable package workflow
 # 由 CI 在 Release 发布或 master 语法检查成功后自动调用，也可通过 workflow_dispatch 手动触发。
-# Build an extraction-ready 7z volume set containing the complete CUDA Python runtime,
+# Build an extraction-ready 7z volume set containing the complete Intel XPU Python runtime,
 # Vue frontend, FFmpeg, and all model weights. CI dispatches it after release publication or
 # successful master syntax checks, and maintainers can also run it manually through workflow_dispatch.
-name: Release Windows Portable
+name: Release Windows Intel XPU Portable
 
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "目标 Release 标签，例如 v4.0.0；不存在时会自动创建 / Target release tag, for example v4.0.0; created automatically when absent"
+        description: "目标 Release 标签，例如 v4.1.0；不存在时会自动创建 / Target release tag, for example v4.1.0; created automatically when absent"
         required: true
         type: string
       release_sha:
-        description: "可选源码提交 SHA；留空时检出已有 release_tag / Optional source SHA; checks out an existing release_tag when empty"
+        description: "可选源码提交 SHA；留空时使用当前所选分支提交 / Optional source SHA; defaults to the selected branch commit when empty"
         required: false
         type: string
 
@@ -30,20 +30,20 @@ concurrency:
 jobs:
   build-windows-portable:
     name: Build Windows x64 Portable 7z
-    # windows-2022 预装 Miniconda 与 7-Zip，并提供高速临时盘；适合大型 CUDA 环境打包。
+    # windows-2022 预装 Miniconda 与 7-Zip，并提供高速临时盘；适合大型 Intel XPU 环境打包。
     # windows-2022 preinstalls Miniconda and 7-Zip and provides a fast temporary disk,
-    # making it suitable for packaging a large CUDA environment.
+    # making it suitable for packaging a Intel XPU environment.
     runs-on: windows-2022
     timeout-minutes: 360
 
     steps:
-      # CI 会传入精确 release_sha，确保打包的就是通过语法检查的提交；手动触发仍可直接检出已有标签。
+      # CI 会传入精确 release_sha，确保打包的就是通过语法检查的提交；手动触发时默认检出当前所选分支提交，可创建尚不存在的新 Release 标签。
       # CI passes an exact release_sha so the packaged commit is the one that passed syntax checks;
-      # manual runs can still check out an existing tag directly.
+      # manual runs default to the selected branch commit, allowing a new release tag to be created.
       - name: Checkout source commit or release tag
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.release_sha || inputs.release_tag }}
+          ref: ${{ inputs.release_sha || github.sha }}
 
       # 读取手动或 CI 自动分派时传入的 Release 标签，并记录实际打包提交。
       # Read the release tag supplied by a manual or automated CI dispatch and record the packaged commit.
@@ -86,7 +86,7 @@ jobs:
       # 构建脚本会自动查找 windows-2022 预装的 C:\Miniconda，并清理 conda/pip 缓存以降低磁盘峰值。
       # The build script automatically finds the preinstalled C:\Miniconda on windows-2022
       # and cleans conda/pip caches to reduce peak disk usage.
-      - name: Build portable environment, models, and 7z volumes
+      - name: Build Intel XPU portable environment, models, and 7z volumes
         shell: pwsh
         run: |
           $workRoot = Join-Path $env:GITHUB_WORKSPACE "release-work"

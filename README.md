@@ -3,12 +3,12 @@
 [简体中文](README.md) | [English](README.en.md)
 
 <p align="center">
-  <strong>Web GUI 版本 v4.0.0</strong><br>
+  <strong>Web GUI 版本 v4.1.0</strong><br>
   <em>将普通立体声音频转换为沉浸式环绕声体验</em>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-4.0.0-blue.svg" alt="Version">
+  <img src="https://img.shields.io/badge/version-4.1.0-blue.svg" alt="Version">
   <img src="https://img.shields.io/badge/python-3.12-green.svg" alt="Python">
   <img src="https://img.shields.io/badge/license-GPL--3.0-orange.svg" alt="License">
   <img src="https://img.shields.io/badge/platform-Windows-lightgrey.svg" alt="Platform">
@@ -55,8 +55,8 @@
 
 ### 🚀 高性能
 
-- **GPU 加速**：支持 CUDA 加速（推荐 3GB+ 显存）
-- **CPU 模式**：无 NVIDIA 显卡也可使用
+- **GPU 加速**：支持 NVIDIA CUDA 与 Intel Arc / Core Ultra XPU 加速
+- **CPU 模式**：没有兼容的 CUDA 或 Intel XPU 设备时仍可使用
 - **高质量输出**：FLAC 无损格式
 
 ## 💻 系统要求
@@ -67,22 +67,22 @@
 | Python   | 3.12              | 3.12（Conda 自动安装）        |
 | Node.js  | 20                | 24 LTS（用于构建 Vue 前端）   |
 | pnpm     | 12                | 12.23.x（前端包管理器）        |
-| 显卡     | -                 | NVIDIA GPU（≥3GB 显存）       |
+| 显卡     | -                 | NVIDIA CUDA GPU 或 Intel Arc / Core Ultra XPU |
 | 内存     | 8GB               | 16GB+                         |
 | 磁盘空间 | 15GB              | 25GB+                         |
 
 > **注意**：当前 Windows Triton 轮子为 `cp312`，因此开发环境固定使用 **Python 3.12**。
 >
-> **便携包说明**：Release 便携包已内置 Python、FFmpeg、CUDA 版 PyTorch、前端构建产物与全部模型权重；普通用户无需安装 Python、Node.js、pnpm 或 Conda。表中 Python/Node.js/pnpm 要求仅适用于源码运行与开发。
+> **便携包说明**：Release 便携包已内置 Python、FFmpeg、Intel XPU 版 PyTorch、前端构建产物与全部模型权重；普通用户无需安装 Python、Node.js、pnpm 或 Conda。表中 Python/Node.js/pnpm 要求仅适用于源码运行与开发。
 
 ## 📦 Release 便携包（普通用户推荐）
 
-[GitHub Releases](https://github.com/ChanTrail/2TO5.1-OR-2TO7.1/releases) 提供 Windows x64 解压即用便携包，包含 CUDA 12.9 版 PyTorch 运行环境、FFmpeg、Vue 前端构建产物与全部 6 个模型权重：
+[GitHub Releases](https://github.com/dfdfsdf-hub/2TO5.1-OR-2TO7.1/releases) 提供 Windows x64 解压即用便携包，包含 PyTorch 2.8.0+xpu 运行环境、FFmpeg、Vue 前端构建产物与全部 6 个模型权重：
 
 1. 下载最新版本中的全部 `2TO5.1-OR-2TO7.1-v*-windows-x64-portable.7z.*` 分卷；`*.sha256` 文件可用于校验完整性。
 2. 将所有分卷放在同一目录，用 7-Zip 解压 `.7z.001`；其余分卷会自动连续读取。
 3. 建议解压到较短路径（例如 `D:\2TO5.1-OR-2TO7.1`），然后直接运行 `start.bat`。
-4. 使用 NVIDIA GPU 时请安装支持 CUDA 12.9 的驱动；无兼容 GPU 时可使用 CPU 模式。
+4. 使用 Intel Arc / Core Ultra GPU 时请安装受支持的最新 Intel 显卡驱动；没有可用 XPU 时程序会回退到 CPU。
 
 > ⚠️ 便携包包含 SFC-LoCoformer 权重，其许可证为 **CC BY-NC-SA 4.0 非商业许可**；公开发布处理结果或再分发权重前，请确认各模型许可要求。
 
@@ -152,6 +152,18 @@ python -m pip install -r requirements-dev.txt
 # 验证环境
 python -X utf8 scripts/check_env.py
 ```
+
+### Intel XPU 开发环境（Intel Arc / Core Ultra）
+
+```powershell
+$env:PYTHONUTF8 = "1"
+conda env create --prefix .\.conda-xpu --file .\environment-xpu.yml --yes
+& ".\.conda-xpu\python.exe" -m pip install -r .\requirements-xpu.txt
+$env:PATH = "$PWD\.conda-xpu;$PWD\.conda-xpu\Library\bin;$PWD\.conda-xpu\Scripts;$env:PATH"
+& ".\.conda-xpu\python.exe" -X utf8 .\scripts\check_env.py --require-xpu-device
+```
+
+`start.bat` 会优先选择 `.conda-xpu`，因此创建并验证该环境后，直接运行启动脚本即可使用 Intel XPU。
 
 ### 仅安装运行时依赖
 
@@ -264,7 +276,7 @@ conda activate "$PWD\.conda"
 python -X utf8 main.py
 ```
 
-`start.bat` 会优先使用项目内 `.conda` 环境，自动把 Conda 环境中的 FFmpeg 加入 `PATH`，并在缺少前端构建产物时调用 `pnpm build`；同时兼容旧版整合包中的 `Python/` 目录。
+`start.bat` 会优先使用 `.conda-xpu`，其次使用 `.conda` 环境，并自动把对应环境中的 FFmpeg 加入 `PATH`，并在缺少前端构建产物时调用 `pnpm build`；同时兼容旧版整合包中的 `Python/` 目录。
 
 ### 使用流程
 
@@ -288,8 +300,14 @@ python -X utf8 scripts/check_syntax.py
 REM 运行环境验证
 python -X utf8 scripts/check_env.py
 
-REM 严格要求 CUDA 可用
+REM 严格要求 NVIDIA CUDA 可用
 python -X utf8 scripts/check_env.py --strict-cuda
+
+REM 检查 Intel XPU wheel 构建类型
+python -X utf8 scripts/check_env.py --require-xpu-build
+
+REM 在 Intel GPU 主机上强制执行 XPU 张量测试
+python -X utf8 scripts/check_env.py --require-xpu-device
 ```
 
 前端类型检查与构建：
@@ -304,7 +322,7 @@ pnpm build
 
 ### Release 打包（维护者）
 
-正式打包链路为 **master CI 全部语法检查通过 → 自动分派 `.github/workflows/release-windows.yml` → 构建并更新 `main.py` 对应版本的 Release**；发布 GitHub Release 时也会先执行同一套 CI，成功后再唤起同一打包工作流。也可以手动分派工作流并输入 `vX.Y.Z` 标签与可选源码 SHA。工作流会校验标签与 `main.py` 版本一致，随后在 `windows-2022` 上构建便携包并上传全部 7z 分卷和 SHA256 校验文件；同一版本的新构建会覆盖旧产物。
+Intel XPU 便携包由 `.github/workflows/release-windows.yml` 在 `windows-2022` 上构建：使用 `environment-xpu.yml` 与 `requirements-xpu.txt` 创建 `.conda-xpu` 环境，并在压缩前强制检查 PyTorch 必须为 `2.8.0+xpu`。手动运行工作流时选择 `feature/intel-xpu` 分支，输入与 `main.py` 一致的 `v4.1.0` 标签；`release_sha` 留空即可使用当前所选分支提交。工作流会创建或更新对应 Release，并上传全部 7z 分卷及 SHA256 校验文件。GitHub 托管运行器没有用户本机的 Intel Arc 硬件，因此 XPU 设备张量测试仍需在目标电脑上完成。
 
 本地调试打包流程（不安装环境、不下载模型、不压缩）：
 
@@ -323,8 +341,10 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build_release_package.ps1 
 ├── main.py                    # 主程序入口
 ├── web_mixer.py               # Web GUI 服务器
 ├── models.yaml                # 模型注册文件（YAML）
-├── environment.yml            # Conda 基础环境定义
-├── requirements.txt           # 运行时 Python 依赖
+├── environment.yml            # CUDA 开发环境定义
+├── requirements.txt           # CUDA 开发依赖
+├── environment-xpu.yml        # Intel XPU 环境定义
+├── requirements-xpu.txt       # Intel XPU 运行依赖
 ├── requirements-dev.txt       # 开发、测试与格式检查依赖
 ├── pyproject.toml             # Black/isort/pytest 配置
 ├── envInstall.bat             # Conda 环境一键安装入口
@@ -473,7 +493,7 @@ Web GUI 会根据模型音源布局自动选择默认配置；所有音量仍可
 
 1. 已安装 NVIDIA 显卡驱动；
 2. 显存 ≥ 3GB；
-3. `python -X utf8 scripts/check_env.py --strict-cuda` 可以通过；
+3. 使用 NVIDIA CUDA 时，`python -X utf8 scripts/check_env.py --strict-cuda` 可以通过；使用 Intel XPU 时运行 `--require-xpu-device`；
 4. 如仍有问题，切换到 CPU 模式。
 
 </details>
@@ -481,7 +501,7 @@ Web GUI 会根据模型音源布局自动选择默认配置；所有音量仍可
 <details>
 <summary><strong>Q: 找不到 FFmpeg？</strong></summary>
 
-请通过 `envInstall.bat` 或 `environment.yml` 安装 Conda 环境。`start.bat` 会自动把 `.conda\Library\bin` 加入 `PATH`。
+请通过 `envInstall.bat` 或 `environment.yml` 安装 CUDA 开发环境；Intel XPU 环境使用 `environment-xpu.yml` 与 `requirements-xpu.txt`。`start.bat` 会自动将所选环境的 `Library\bin` 加入 `PATH`。
 
 </details>
 
@@ -528,7 +548,8 @@ Bandit v2 不是 BS-RoFormer 的 `.pth` 权重。请确认已下载约 149 MB �
 
 ### 深度学习
 
-- **PyTorch 2.8.0+cu129** - 深度学习框架
+- **PyTorch 2.8.0+cu129** - CUDA 开发环境的深度学习框架
+- **PyTorch 2.8.0+xpu** - Intel XPU 环境及 v4.1.0 XPU 便携包使用的深度学习框架
 - **TorchAudio** - 音频处理
 - **Einops** - 张量维度变换
 - **BS-RoFormer** - 音乐六轨分离模型
@@ -538,7 +559,8 @@ Bandit v2 不是 BS-RoFormer 的 `.pth` 权重。请确认已下载约 149 MB �
 
 - `requirements.txt`：运行时依赖
 - `requirements-dev.txt`：开发依赖
-- `environment.yml`：Conda 基础环境
+- `environment.yml` / `requirements.txt`：CUDA 开发环境
+- `environment-xpu.yml` / `requirements-xpu.txt`：Intel XPU 环境
 
 ## 📄 许可证
 
@@ -560,6 +582,6 @@ Bandit v2 不是 BS-RoFormer 的 `.pth` 权重。请确认已下载约 149 MB �
 ---
 
 <p align="center">
-  <strong>立体声转 5.1 & 7.1 声道混音工具 v4.0.0</strong><br>
+  <strong>立体声转 5.1 & 7.1 声道混音工具 v4.1.0</strong><br>
   <em>by ChanTrail</em>
 </p>

@@ -32,6 +32,8 @@ const sourceLayoutLabel = ref("")
 const audioFiles = ref<AudioFileInfo[]>([])
 const currentAudioIndex = ref(0)
 const isReady = ref(false)
+const runtimeDevice = ref("尚未记录")
+const runtimeDeviceType = ref("unknown")
 const isPlaying = ref(false)
 const canPlayPreview = ref(false)
 const currentTime = ref(0)
@@ -696,6 +698,8 @@ function seekAudio(position: number): void {
 async function loadStatus(): Promise<boolean> {
   const data = await fetchMixerStatus()
   isReady.value = data.is_ready
+  runtimeDevice.value = data.runtime_device || "本次没有记录到推理设备"
+  runtimeDeviceType.value = data.runtime_device_type || "unknown"
   channelCount.value = data.channel_count
   sourceLayout.value = data.source_layout || sourceLayout.value
   sourceLayoutLabel.value = data.source_layout_label || ""
@@ -1039,6 +1043,8 @@ export function useMixerSession() {
     currentAudioName,
     hasMultipleFiles,
     isReady,
+    runtimeDevice,
+    runtimeDeviceType,
     isPlaying,
     canPlayPreview,
     currentTime,

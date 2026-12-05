@@ -314,11 +314,34 @@ onBeforeUnmount(() => {
                   : 'border-primary/30 bg-primary/5'"
               >
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                  <span class="text-sm text-muted-foreground">当前自动选择的推理设备</span>
+                  <span class="text-sm text-muted-foreground">GPU 自动模式的首选设备</span>
                   <span class="text-base font-semibold">{{ selectedDeviceTitle }}</span>
                 </div>
                 <p class="mt-1 break-words text-sm">{{ devices.selected_device.name }}</p>
                 <p class="mt-2 text-xs text-muted-foreground">PyTorch {{ devices.pytorch_version }}</p>
+              </div>
+
+              <div class="rounded-lg border border-border/70 bg-background/30 p-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <p class="text-xs font-medium text-muted-foreground">首选加速设备张量自检</p>
+                  <span
+                    class="text-xs font-semibold"
+                    :class="devices.device_test.passed === true
+                      ? 'text-emerald-300'
+                      : devices.device_test.passed === false
+                        ? 'text-destructive'
+                        : 'text-muted-foreground'"
+                  >
+                    {{ devices.device_test.passed === true ? "通过" : devices.device_test.passed === false ? "失败" : "未执行（CPU）" }}
+                  </span>
+                </div>
+                <p v-if="devices.device_test.error" class="mt-1 break-words text-xs text-destructive">{{ devices.device_test.error }}</p>
+                <p v-else-if="devices.device_test.passed === true" class="mt-1 text-xs text-muted-foreground">
+                  已在首选加速设备上完成最小张量运算并同步。
+                </p>
+                <p v-else class="mt-1 text-xs text-muted-foreground">
+                  当前没有可用加速设备，因此未执行 GPU 张量测试。
+                </p>
               </div>
 
               <div class="grid gap-2 sm:grid-cols-2">
@@ -340,6 +363,10 @@ onBeforeUnmount(() => {
                 <CircleAlert class="mt-0.5" />
                 <AlertDescription>GPU 自动模式没有找到可用的 CUDA、Intel XPU 或 MPS 设备，推理器将回退到 CPU。请检查显卡驱动及 PyTorch 运行环境。</AlertDescription>
               </Alert>
+              <Alert v-else-if="devices.device_test.passed === false" class="border-destructive/50 bg-destructive/10">
+                <CircleAlert class="mt-0.5" />
+                <AlertDescription>检测到了 {{ selectedDeviceTitle }}，但最小张量运算失败。此时不能确认加速推理可正常工作；请检查显卡驱动，或暂时切换到 CPU 模式。实际分离仍可能失败。</AlertDescription>
+              </Alert>
               <Alert v-else-if="devices.selected_device.type === 'xpu'" class="border-emerald-500/40 bg-emerald-950/25 text-emerald-100">
                 <CircleCheck class="mt-0.5" />
                 <AlertDescription>已检测到 Intel XPU：{{ devices.selected_device.name }}。GPU 自动模式会使用该设备进行分离。</AlertDescription>
@@ -350,7 +377,7 @@ onBeforeUnmount(() => {
               </Alert>
 
               <p class="text-xs leading-relaxed text-muted-foreground">
-                自动选择顺序与推理器一致：CUDA → Intel XPU → Apple MPS → CPU。若前面的设备不可用，会继续尝试下一种；全部不可用时才回退 CPU。
+                自动选择顺序与推理器一致：CUDA → Intel XPU → Apple MPS → CPU。此处会执行一次极小张量自检；它不等于完整模型测试，最终推理设备与模型运行结果仍以分离日志为准。
               </p>
             </template>
           </CardContent>

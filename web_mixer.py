@@ -418,6 +418,25 @@ def get_compute_devices():
             selected_name = backend_info["device_name"] or backend_label
             break
 
+    device_test = {"passed": None, "error": None}
+    if selected_type != "cpu":
+        try:
+            probe_tensor = torch.ones((1,), device=selected_type)
+            if selected_type == "cuda":
+                torch.cuda.synchronize()
+            elif selected_type == "xpu":
+                torch.xpu.synchronize()
+            elif selected_type == "mps":
+                torch.mps.synchronize()
+            if int(probe_tensor.item()) != 1:
+                raise RuntimeError("计算设备返回了意外的张量结果")
+            device_test["passed"] = True
+        except Exception as exc:  # noqa: BLE001 - surface real device execution failures
+            device_test = {
+                "passed": False,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+
     return jsonify(
         {
             "pytorch_version": str(torch.__version__),
@@ -430,6 +449,7 @@ def get_compute_devices():
                 "type": selected_type,
                 "name": selected_name,
             },
+            "device_test": device_test,
             "selection_order": ["CUDA", "Intel XPU", "Apple MPS", "CPU"],
         }
     )

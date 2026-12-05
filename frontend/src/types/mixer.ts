@@ -83,6 +83,11 @@ export interface ComputeDevicesResponse {
     type: "cuda" | "xpu" | "mps" | "cpu" | string
     name: string
   }
+  /** 首选加速设备的轻量张量自检结果；CPU 回退时为 null / Minimal tensor smoke-test result; null for CPU fallback */
+  device_test: {
+    passed: boolean | null
+    error: string | null
+  }
   /** 自动选择顺序 / Automatic device-selection order */
   selection_order: string[]
 }

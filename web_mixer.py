@@ -200,6 +200,8 @@ class MixerSession:
 
         self.setup_mode = False
         self.hardware_choice = "1"
+        self.runtime_device = "尚未开始推理"
+        self.runtime_device_type = "unknown"
         self.model_choice = "0"
         self.model_type = "bs_roformer"
         self.source_layout = "music"
@@ -589,6 +591,10 @@ def separate_audio_internal(input_file, hardware_choice, mixer_session=None):  #
                     error_lines.append(line)
 
                 if mixer_session:
+                    device_match = re.search(r"Using device:\\s*([^\\s]+)\\s*\\((.*?)\\)", line)
+                    if device_match:
+                        mixer_session.runtime_device_type = device_match.group(1).split(":")[0].lower()
+                        mixer_session.runtime_device = f"{device_match.group(1)}（{device_match.group(2)}）"
                     progress_match = re.search(r"(\d+)%\|", line)
                     if progress_match:
                         progress = int(progress_match.group(1))
@@ -634,6 +640,8 @@ def process_audio_files_thread(config):  # noqa: C901
         model_choice = config.get("model", "0")
 
         mixer_session.hardware_choice = hardware_choice
+        mixer_session.runtime_device = "等待推理器启动…"
+        mixer_session.runtime_device_type = "unknown"
         mixer_session.model_choice = model_choice
         mixer_session.input_directory = input_directory
         mixer_session.output_directory = output_directory
@@ -802,6 +810,8 @@ def processing_status():
             "progress": mixer_session.processing_progress,
             "error": mixer_session.processing_error,
             "failed_files": mixer_session.failed_files,
+            "runtime_device": mixer_session.runtime_device,
+            "runtime_device_type": mixer_session.runtime_device_type,
         }
     )
 

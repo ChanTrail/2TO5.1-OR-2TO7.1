@@ -41,6 +41,8 @@ const loadingModels = ref(true)
 const devices = ref<ComputeDevicesResponse | null>(null)
 const loadingDevices = ref(false)
 const deviceError = ref("")
+const actualInferenceDevice = ref("尚未开始推理")
+const actualInferenceDeviceType = ref("unknown")
 const processing = ref(false)
 const processingText = ref("正在处理...")
 const processingProgress = ref<number | null>(null)
@@ -203,6 +205,8 @@ async function pollProcessing(): Promise<void> {
   try {
     const data = await fetchProcessingStatus()
     processingText.value = data.message || "正在处理..."
+    if (data.runtime_device) actualInferenceDevice.value = data.runtime_device
+    if (data.runtime_device_type) actualInferenceDeviceType.value = data.runtime_device_type
 
     if (typeof data.progress === "number") {
       processingProgress.value = data.progress
@@ -246,6 +250,8 @@ async function handleStart(): Promise<void> {
   processingText.value = "正在扫描音频文件..."
   processingProgress.value = null
   processingDetail.value = ""
+  actualInferenceDevice.value = "等待推理器确认…"
+  actualInferenceDeviceType.value = "unknown"
 
   try {
     await startProcessing({ ...config })
@@ -342,6 +348,12 @@ onBeforeUnmount(() => {
                 <p v-else class="mt-1 text-xs text-muted-foreground">
                   当前没有可用加速设备，因此未执行 GPU 张量测试。
                 </p>
+              </div>
+
+              <div class="mt-3 rounded-lg border border-primary/20 bg-background/40 p-3">
+                <p class="text-xs font-medium text-muted-foreground">推理子进程实际使用的设备</p>
+                <p class="mt-1 break-words text-sm font-semibold">{{ actualInferenceDevice }}</p>
+                <p class="mt-1 text-xs text-muted-foreground">该字段来自 separator/inference.py 输出的 Using device 日志，而不是仅根据驱动或设备可用性推测。</p>
               </div>
 
               <div class="grid gap-2 sm:grid-cols-2">

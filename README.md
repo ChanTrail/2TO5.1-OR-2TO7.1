@@ -55,7 +55,7 @@
 
 ### 🚀 高性能
 
-- **GPU 加速**：支持 CUDA 加速（推荐 3GB+ 显存）
+- **GPU 加速**：支持 CUDA 加速（推荐 3GB+ 显存）；[Intel XPU](https://github.com/dfdfsdf-hub/2TO5.1-OR-2TO7.1/tree/feature/intel-xpu) 支持目前位于贡献者实验分支
 - **CPU 模式**：无 NVIDIA 显卡也可使用
 - **高质量输出**：FLAC 无损格式
 

@@ -55,7 +55,7 @@ The tool supports two families of deep-learning separation models: **BS-RoFormer
 
 ### 🚀 High Performance
 
-- **GPU acceleration**: CUDA support (3GB+ VRAM recommended)
+- **GPU acceleration**: CUDA support (3GB+ VRAM recommended); [Intel XPU](https://github.com/dfdfsdf-hub/2TO5.1-OR-2TO7.1/tree/feature/intel-xpu) support is currently available in the contributor's experimental branch
 - **CPU mode**: works without an NVIDIA GPU
 - **High-quality output**: lossless FLAC format
 

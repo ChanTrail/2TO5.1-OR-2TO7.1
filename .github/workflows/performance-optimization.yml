@@ -82,7 +82,7 @@ jobs:
           INSTALL:
           1. Stop the portable app completely.
           2. Extract this ZIP to a temporary directory.
-          3. Run PowerShell in that directory:
+          3. Run Windows PowerShell 5.1 or PowerShell 7 in that directory:
              .\install.ps1 -TargetDirectory "D:\path\to\portable\folder"
           4. Restart with the normal start.bat.
 
@@ -118,10 +118,15 @@ jobs:
           $payload = @(Get-ChildItem -LiteralPath $sourceRoot -File -Recurse | Where-Object { $_.Name -notin @("install.ps1","README.txt") })
           if (-not ($payload | Where-Object { $_.FullName -eq (Join-Path $sourceRoot "web_mixer.py") })) { throw "web_mixer.py missing from patch" }
           if (-not (Test-Path -LiteralPath (Join-Path $sourceRoot "frontend\dist\index.html"))) { throw "frontend dist missing from patch" }
+          $sourceRootFull = [System.IO.Path]::GetFullPath($sourceRoot)
+          $trimChars = [char[]]@([char]92, [char]47)
+          $sourceRootPrefix = $sourceRootFull.TrimEnd($trimChars) + [System.IO.Path]::DirectorySeparatorChar
           $backedUp = New-Object System.Collections.Generic.List[string]
           try {
             foreach ($sourceFile in $payload) {
-              $relative = [System.IO.Path]::GetRelativePath($sourceRoot, $sourceFile.FullName)
+              $sourceFileFull = [System.IO.Path]::GetFullPath($sourceFile.FullName)
+              if (-not $sourceFileFull.StartsWith($sourceRootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { throw "Patch file is outside source root: $sourceFileFull" }
+              $relative = $sourceFileFull.Substring($sourceRootPrefix.Length)
               $targetFile = Join-Path $targetRoot $relative
               New-Item -ItemType Directory -Path (Split-Path -Parent $targetFile) -Force | Out-Null
               if (Test-Path -LiteralPath $targetFile -PathType Leaf) {
@@ -143,6 +148,15 @@ jobs:
           }
           '@
           Set-Content -LiteralPath (Join-Path $packageRoot "install.ps1") -Value $installer -Encoding UTF8
+          # Exercise the generated installer under inbox Windows PowerShell 5.1.
+          $testTarget = Join-Path $env:RUNNER_TEMP "performance-optimization-ps51-test"
+          New-Item -ItemType Directory -Path $testTarget -Force | Out-Null
+          $windowsPowerShell = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
+          & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $packageRoot "install.ps1") -TargetDirectory $testTarget
+          if ($LASTEXITCODE -ne 0) { throw "Installer failed under Windows PowerShell 5.1" }
+          if (-not (Test-Path -LiteralPath (Join-Path $testTarget "web_mixer.py"))) { throw "PowerShell 5.1 installer smoke test did not copy web_mixer.py" }
+          Write-Host "Windows PowerShell 5.1 installer smoke test: PASS" -ForegroundColor Green
+
           $zipPath = Join-Path $env:RUNNER_TEMP "2TO5.1-OR-2TO7.1-Performance-Optimization.zip"
           if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
           Compress-Archive -Path (Join-Path $packageRoot "*") -DestinationPath $zipPath -CompressionLevel Optimal

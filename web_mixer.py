@@ -848,6 +848,8 @@ def get_status():
             "source_layout_label_en": layout_profile["label_en"],
             "source_names": list(current.source_names if current else mixer_session.source_names),
             "model_type": mixer_session.model_type,
+            "runtime_device": mixer_session.runtime_device,
+            "runtime_device_type": mixer_session.runtime_device_type,
             "all_exported": mixer_session.get_all_export_completed(),
         }
     )

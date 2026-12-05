@@ -192,6 +192,9 @@ export interface MixerStatusResponse {
   source_names: string[]
   /** 模型类型 / Model type */
   model_type: string
+  /** 推理子进程实际报告的设备 / Device reported by the inference subprocess */
+  runtime_device?: string
+  runtime_device_type?: string
   /** 是否全部导出 / Whether all files exported */
   all_exported: boolean
 }
